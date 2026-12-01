@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -133,12 +134,7 @@ func (a *app) orphanDepsVolumes(ctx context.Context, rws []repoWorktrees) []stri
 	if err != nil {
 		return nil
 	}
-	live := map[string]bool{}
-	for _, rw := range rws {
-		for _, k := range rw.DepsKeys {
-			live[k] = true
-		}
-	}
+	live := liveDepsKeys(rws)
 	var out []string
 	for _, line := range strings.Split(res.Stdout, "\n") {
 		name, key, ok := strings.Cut(strings.TrimSpace(line), "\t")
@@ -148,6 +144,44 @@ func (a *app) orphanDepsVolumes(ctx context.Context, rws []repoWorktrees) []stri
 	}
 	sort.Strings(out)
 	return out
+}
+
+// depsKeyTag is the shape of WTM_DEPS_KEY. A wtm.shared image tagged otherwise
+// ("local", "latest") was not named after a lockfile and is never collected.
+var depsKeyTag = regexp.MustCompile(`^[0-9a-f]{12}$`)
+
+// orphanDepsImages lists the wtm.shared images whose tag is the key of a
+// lockfile no worktree or main checkout has any more: `wtm remove` spares them
+// on purpose, so nothing else ever drops them, at several GB per lockfile.
+func (a *app) orphanDepsImages(ctx context.Context, rws []repoWorktrees) []string {
+	if len(rws) != len(a.cfg.Projects) {
+		return nil
+	}
+	res, err := a.runner.Run(ctx, execx.Cmd{Name: "docker", Args: []string{"images",
+		"--filter", "label=wtm.shared", "--format", `{{.Repository}}:{{.Tag}}`}})
+	if err != nil {
+		return nil
+	}
+	live := liveDepsKeys(rws)
+	var out []string
+	for _, name := range strings.Fields(res.Stdout) {
+		i := strings.LastIndex(name, ":")
+		if tag := name[i+1:]; i > 0 && depsKeyTag.MatchString(tag) && !live[tag] {
+			out = append(out, name)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+func liveDepsKeys(rws []repoWorktrees) map[string]bool {
+	live := map[string]bool{}
+	for _, rw := range rws {
+		for _, k := range rw.DepsKeys {
+			live[k] = true
+		}
+	}
+	return live
 }
 
 // An untagged leftover of a rebuild carries no "<project>-<service>" name at

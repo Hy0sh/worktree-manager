@@ -7,6 +7,13 @@ behaviour, a patch bump carries fixes.
 
 ## [Unreleased]
 
+### Fixed
+
+- `wtm clean` without a project drops the `wtm.shared` images tagged with a
+  lockfile key no worktree nor main checkout uses any more, and `wtm doctor`
+  lists them. `wtm remove` spares those images on purpose, so a swarm of
+  worktrees whose lockfiles kept changing piled up several GB per key.
+
 ## [1.8.0] - 2026-11-18
 
 ### Added

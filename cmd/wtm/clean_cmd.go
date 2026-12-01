@@ -50,7 +50,15 @@ func newCleanCmd(a *app) *cobra.Command {
 				return volumes, deps
 			}
 			volumes, deps := scanVolumes()
-			images := a.orphanImageNames(ctx, rws)
+			// Same rule for the image every stack on a lockfile shares.
+			scanImages := func() []string {
+				images := a.orphanImageNames(ctx, rws)
+				if len(args) == 0 {
+					images = append(images, a.orphanDepsImages(ctx, rws)...)
+				}
+				return images
+			}
+			images := scanImages()
 			if len(stale)+len(stacks)+len(volumes)+len(deps)+len(images) == 0 {
 				fmt.Fprintln(a.out, "nothing to clean")
 				a.reportLeftAlone(ctx, rws)
@@ -78,7 +86,7 @@ func newCleanCmd(a *app) *cobra.Command {
 			volumes, deps = scanVolumes()
 			failed = append(failed, a.drop(ctx, "volume", []string{"volume", "rm"}, volumes)...)
 			failed = append(failed, a.drop(ctx, "dependency volume", []string{"volume", "rm"}, deps)...)
-			failed = append(failed, a.drop(ctx, "image", []string{"rmi"}, a.orphanImageNames(ctx, rws))...)
+			failed = append(failed, a.drop(ctx, "image", []string{"rmi"}, scanImages())...)
 			if len(failed) > 0 {
 				return fmt.Errorf("the cleanup did not finish:\n%s", strings.Join(failed, "\n"))
 			}
@@ -132,7 +140,7 @@ func (a *app) printLeftovers(stale []staleIndex, stacks []orphanStack, volumes, 
 		title string
 		names []string
 	}{{"volumes of removed worktrees:", volumes},
-		{"dependency volumes of a lockfile no worktree uses any more:", deps}, {"images of removed worktrees:", images}} {
+		{"dependency volumes of a lockfile no worktree uses any more:", deps}, {"images no worktree uses any more:", images}} {
 		if len(kind.names) == 0 {
 			continue
 		}
