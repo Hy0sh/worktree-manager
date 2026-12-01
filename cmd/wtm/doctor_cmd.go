@@ -279,6 +279,11 @@ func (a *app) reportOrphanImages(orphans []string) {
 		orphans, fmt.Sprintf("drop them with `docker rmi %s`", strings.Join(orphans, " ")))
 }
 
+func (a *app) reportOrphanDepsImages(orphans []string) {
+	a.section(fmt.Sprintf("%d shared image(s) of a lockfile no worktree uses any more:", len(orphans)),
+		orphans, fmt.Sprintf("drop them with `docker rmi %s`", strings.Join(orphans, " ")))
+}
+
 // buildCache is reported and never removed: buildkit attributes none of it, so
 // only the developer can decide it is expendable. `docker system df` has the
 // number too, but walks the image store for it where `buildx du` takes a second.
@@ -352,6 +357,7 @@ func newDoctorCmd(a *app) *cobra.Command {
 				volumes := a.orphanVolumeNames(cmd.Context(), rws)
 				images := a.orphanImageNames(cmd.Context(), rws)
 				depsVolumes := a.orphanDepsVolumes(cmd.Context(), rws)
+				depsImages := a.orphanDepsImages(cmd.Context(), rws)
 				a.reportStaleIndices(stale)
 				a.reportDrifted(rws)
 				// Before the three reports it holds back, so a reader meeting
@@ -361,10 +367,11 @@ func newDoctorCmd(a *app) *cobra.Command {
 				a.reportOrphanVolumes(volumes)
 				a.reportOrphanDepsVolumes(depsVolumes)
 				a.reportOrphanImages(images)
+				a.reportOrphanDepsImages(depsImages)
 				// Each block above ends on its own command line, one per
 				// finding: seven of them on a busy machine, and nothing would
 				// otherwise say a single verb covers the lot.
-				if len(stale)+len(stacks)+len(volumes)+len(images)+len(depsVolumes) > 0 {
+				if len(stale)+len(stacks)+len(volumes)+len(images)+len(depsVolumes)+len(depsImages) > 0 {
 					fmt.Fprintln(a.out, "\n`wtm clean` runs all of that in one go.")
 				}
 				// Last, and outside that sentence: clean does not touch these.

@@ -39,6 +39,9 @@ func depsFixture(t *testing.T, listFails bool) (*config.Config, func(execx.Cmd) 
 		case strings.Contains(line, "label=wtm.deps-key"):
 			return execx.Result{Stdout: "deps-main\t" + mainKey + "\ndeps-live\t" + liveKey +
 				"\ndeps-gone\tdeadbeef0000\n"}, nil
+		case strings.Contains(line, "label=wtm.shared"):
+			return execx.Result{Stdout: "app-dev:" + mainKey + "\napp-dev:" + liveKey +
+				"\napp-dev:deadbeef0000\napp-dev:local\n"}, nil
 		}
 		return execx.Result{}, nil
 	}
@@ -51,6 +54,30 @@ func TestOrphanDepsVolumesKeepsWhatAWorktreeOrTheMainCheckoutUses(t *testing.T) 
 	got := a.orphanDepsVolumes(t.Context(), a.liveProjects(t.Context(), a.cfg.Names()))
 	if len(got) != 1 || got[0] != "deps-gone" {
 		t.Fatalf("only the volume of an unused lockfile is orphan, got %v", got)
+	}
+}
+
+func TestOrphanDepsImagesKeepLiveKeysAndTagsThatAreNoKey(t *testing.T) {
+	cfg, run := depsFixture(t, false)
+	a, _, _ := newTestApp(t, cfg, "", run)
+
+	got := a.orphanDepsImages(t.Context(), a.liveProjects(t.Context(), a.cfg.Names()))
+	if len(got) != 1 || got[0] != "app-dev:deadbeef0000" {
+		t.Fatalf("only the image of an unused lockfile is orphan, got %v", got)
+	}
+}
+
+func TestCleanDropsSharedImagesOfAnUnusedLockfile(t *testing.T) {
+	cfg, run := depsFixture(t, false)
+	a, fake, _ := newTestApp(t, cfg, "y\n", run)
+
+	clean := newCleanCmd(a)
+	if err := clean.RunE(clean, nil); err != nil {
+		t.Fatalf("clean: %v", err)
+	}
+	if lines := strings.Join(fake.Lines(), "\n"); !strings.Contains(lines, "docker rmi app-dev:deadbeef0000") ||
+		strings.Contains(lines, "rmi app-dev:local") {
+		t.Fatalf("clean should drop exactly the orphan image:\n%s", lines)
 	}
 }
 
@@ -99,7 +126,8 @@ func TestScopedCleanLeavesDepsVolumesAlone(t *testing.T) {
 	if err := clean.RunE(clean, []string{"myapp"}); err != nil {
 		t.Fatalf("clean: %v", err)
 	}
-	if lines := strings.Join(fake.Lines(), "\n"); strings.Contains(lines, "deps-gone") {
-		t.Fatalf("a scoped clean must not touch dependency volumes:\n%s", lines)
+	if lines := strings.Join(fake.Lines(), "\n"); strings.Contains(lines, "deps-gone") ||
+		strings.Contains(lines, "rmi app-dev") {
+		t.Fatalf("a scoped clean must not touch dependency volumes or images:\n%s", lines)
 	}
 }

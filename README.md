@@ -622,8 +622,8 @@ volumes:
   the key. `wtm doctor` lists those that no container mounts and that no
   worktree, nor any registered project's main checkout, uses any more;
   `wtm clean` without a project drops them. Volumes created by an earlier wtm
-  carry no label and stay manual: `docker volume rm` them. Images stay:
-  `docker rmi` them by name.
+  carry no label and stay manual: `docker volume rm` them. The same goes
+  for a `wtm.shared` image tagged with a key no one uses any more.
 
 ## How ports are isolated
 
