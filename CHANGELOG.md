@@ -7,6 +7,8 @@ behaviour, a patch bump carries fixes.
 
 ## [Unreleased]
 
+## [1.8.1] - 2026-12-01
+
 ### Fixed
 
 - `wtm clean` without a project drops the `wtm.shared` images tagged with a
@@ -1424,7 +1426,8 @@ First tagged release. The whole worktree lifecycle behind one binary:
   identical so worktrees created with it keep working.
 - A project without a compose file is not an error, there is simply no stack.
 
-[Unreleased]: https://github.com/Hy0sh/worktree-manager/compare/v1.8.0...HEAD
+[Unreleased]: https://github.com/Hy0sh/worktree-manager/compare/v1.8.1...HEAD
+[1.8.1]: https://github.com/Hy0sh/worktree-manager/compare/v1.8.0...v1.8.1
 [1.8.0]: https://github.com/Hy0sh/worktree-manager/compare/v1.7.1...v1.8.0
 [1.7.1]: https://github.com/Hy0sh/worktree-manager/compare/v1.7.0...v1.7.1
 [1.7.0]: https://github.com/Hy0sh/worktree-manager/compare/v1.6.0...v1.7.0
