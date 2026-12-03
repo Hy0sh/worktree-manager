@@ -23,9 +23,6 @@ const (
 	snapshotLink     = ".db-snapshot"
 )
 
-// worktreeincludeFile is Claude Code's convention, read from the main checkout.
-const worktreeincludeFile = ".worktreeinclude"
-
 // skipDirs are never descended into when looking for *.env files.
 var skipDirs = map[string]bool{".git": true, ".worktrees": true, "node_modules": true, ".claude": true}
 
@@ -45,7 +42,8 @@ const (
 )
 
 // provision lays down what the stack needs beside the checkout: the git-dir
-// link, the .env and compose override copies, the link to the central backup.
+// link, the .env, copy-listed, .worktreeinclude and compose override copies,
+// the link to the central backup.
 // The two symlinks are always rewritten, they carry no local state.
 func provision(ctx context.Context, o Options, dest string, mode provisionMode) error {
 	// Keeping those artifacts out of git is a convenience, not something the
@@ -66,7 +64,7 @@ func provision(ctx context.Context, o Options, dest string, mode provisionMode) 
 		return fmt.Errorf("copying the files listed in copy: %w", err)
 	}
 	if err := copyIncluded(ctx, o, dest, mode); err != nil {
-		return fmt.Errorf("copying the files %s lists: %w", worktreeincludeFile, err)
+		return fmt.Errorf("copying the files %s lists: %w", config.WorktreeincludeFile, err)
 	}
 	if err := copyComposeOverrides(o.Project.Dir, dest, mode, o.logf); err != nil {
 		return fmt.Errorf("copying compose overrides: %w", err)
@@ -270,20 +268,38 @@ func mayLeaveProject(ctx context.Context, o Options, dest, rootReal, path, rel s
 	case info.IsDir():
 		o.logf("warning: %s is a directory, not copied: name the files in it", rel)
 		return false, nil
+	case isLinkToDirectory(path):
+		// node_modules/.bin holds dozens: a directory is no file to copy.
+		return false, nil
 	case info.Mode()&fs.ModeSymlink != 0 && !linkStaysInside(rootReal, path, rel, o.logf):
 		return false, nil
-	case tracked(ctx, o, dest, rel):
+	}
+	isTracked, err := tracked(ctx, o, dest, rel)
+	switch {
+	case err != nil:
+		o.logf("warning: %s not copied, git could not say whether it tracks it: %v", rel, err)
+		return false, nil
+	case isTracked:
 		o.logf("warning: %s is tracked by git, the branch's own copy is kept", rel)
 		return false, nil
 	}
 	return true, nil
 }
 
+func isLinkToDirectory(path string) bool {
+	link, err := os.Lstat(path)
+	if err != nil || link.Mode()&fs.ModeSymlink == 0 {
+		return false
+	}
+	target, err := os.Stat(path)
+	return err == nil && target.IsDir()
+}
+
 // copyIncluded copies the git-ignored files the main checkout's .worktreeinclude
 // lists, on top of what copy names. Opt-in per project: it moves local secrets.
 func copyIncluded(ctx context.Context, o Options, dest string, mode provisionMode) error {
 	root := o.Project.Dir
-	if _, err := os.Stat(filepath.Join(root, worktreeincludeFile)); err != nil {
+	if _, err := os.Stat(filepath.Join(root, config.WorktreeincludeFile)); err != nil {
 		return nil
 	}
 	if !o.Project.Worktreeinclude {
@@ -291,14 +307,14 @@ func copyIncluded(ctx context.Context, o Options, dest string, mode provisionMod
 		// that chose to leave the file unused.
 		if mode == overwriteCopies {
 			o.logf("note: %s found but not applied; enable it with: wtm project edit %s --worktreeinclude",
-				worktreeincludeFile, o.Name)
+				config.WorktreeincludeFile, o.Name)
 		}
 		return nil
 	}
 	rels, err := includedIgnored(ctx, o)
 	if err != nil {
 		// Not worth failing the create: the stack comes up without these files.
-		o.logf("warning: %s not applied: %v", worktreeincludeFile, err)
+		o.logf("warning: %s not applied: %v", config.WorktreeincludeFile, err)
 		return nil
 	}
 	rootReal, err := filepath.EvalSymlinks(root)
@@ -311,15 +327,20 @@ func copyIncluded(ctx context.Context, o Options, dest string, mode provisionMod
 			o.logf("warning: %v, skipped", err)
 			continue
 		}
-		path := filepath.Join(root, rel)
-		ok, err := mayLeaveProject(ctx, o, dest, rootReal, path, rel)
-		if err != nil {
-			return err
+		dst := filepath.Join(dest, rel)
+		// Settled before asking git, once per file: start repeats this pass.
+		if keepsWorktreeCopy(dst, mode) {
+			continue
 		}
-		if ok {
-			if err := copyFile(path, dest, filepath.Join(dest, rel), mode); err != nil {
-				return err
-			}
+		path := filepath.Join(root, rel)
+		// One unreadable file (root-only, made by docker) must not stop the
+		// create, nor every later start.
+		ok, err := mayLeaveProject(ctx, o, dest, rootReal, path, rel)
+		if err == nil && ok {
+			err = copyFile(path, dest, dst, mode)
+		}
+		if err != nil {
+			o.logf("warning: %s not copied: %v", rel, err)
 		}
 	}
 	return nil
@@ -352,14 +373,20 @@ func copyComposeOverrides(root, dest string, mode provisionMode, logf func(strin
 	return nil
 }
 
+// keepsWorktreeCopy: only a regular file (or a directory conflict, left to fail
+// loudly later) is worth keeping. A symlink is never a local edit, it is the
+// state that lets a later write escape the worktree.
+func keepsWorktreeCopy(dst string, mode provisionMode) bool {
+	if mode != keepWorktreeCopies {
+		return false
+	}
+	info, err := os.Lstat(dst)
+	return err == nil && info.Mode()&os.ModeSymlink == 0
+}
+
 func copyFile(src, root, dst string, mode provisionMode) error {
-	if mode == keepWorktreeCopies {
-		// Only a regular file (or a directory conflict, left to fail loudly
-		// later) is worth keeping: a symlink is never a local edit, it is the
-		// state that lets a later write escape the worktree.
-		if info, err := os.Lstat(dst); err == nil && info.Mode()&os.ModeSymlink == 0 {
-			return nil
-		}
+	if keepsWorktreeCopy(dst, mode) {
+		return nil
 	}
 	info, err := os.Stat(src)
 	if err != nil {

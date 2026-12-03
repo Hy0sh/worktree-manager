@@ -220,22 +220,129 @@ func TestWorktreeincludeLeavesAPathTheBranchTracks(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dest, "app.conf")); err == nil || !strings.Contains(out.String(), "app.conf is tracked") {
 		t.Fatalf("the branch's own path stays, with a warning; got %q", out.String())
 	}
+	if call := lastCall(f, "--error-unmatch"); !strings.Contains(call, "--literal-pathspecs") || !strings.Contains(call, " -- app.conf") {
+		t.Fatalf("the name must reach git as a literal after --, got %q", call)
+	}
 }
 
-func TestWorktreeincludeSkipsADirectoryEntry(t *testing.T) {
+func TestCopyPatternNamingADirectoryWarnsAndSkipsIt(t *testing.T) {
+	f := newFixture(t)
+	var out bytes.Buffer
+	o := f.opts("feat/x")
+	o.Out = &out
+	o.Project.Copy = []string{"cache"}
+	dest := filepath.Join(f.root, ".worktrees", "feat", "x")
+	mustWrite(t, filepath.Join(f.root, "cache", "a.bin"), "A")
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if !strings.Contains(out.String(), "cache is a directory") {
+		t.Fatalf("a directory match is skipped with a warning, got %q", out.String())
+	}
+}
+
+func TestWorktreeincludeStaysSilentOnALinkToADirectory(t *testing.T) {
 	f := newFixture(t)
 	o, dest, out := withInclude(t, f)
-	mustWrite(t, filepath.Join(f.root, "cache", "a.bin"), "A")
-	f.included = "cache\x00cache/a.bin\x00"
+	mustWrite(t, filepath.Join(f.root, "node_modules", "pkg", "cli.js"), "x")
+	if err := os.Symlink("pkg", filepath.Join(f.root, "node_modules", ".bin")); err != nil {
+		t.Fatal(err)
+	}
+	f.included = "node_modules/.bin\x00"
 	f.ignored = f.included
 	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
 		t.Fatalf("provision: %v", err)
 	}
-	if _, err := os.Stat(filepath.Join(dest, "cache", "a.bin")); err != nil {
-		t.Fatalf("the file under the directory should be copied: %v", err)
+	if out.Len() != 0 {
+		t.Fatalf("a link to a directory is skipped without noise, got %q", out.String())
 	}
-	if !strings.Contains(out.String(), "cache is a directory") {
-		t.Fatalf("the bare directory entry is skipped with a warning, got %q", out.String())
+	if _, err := os.Lstat(filepath.Join(dest, "node_modules", ".bin")); err == nil {
+		t.Fatal("a link to a directory must not be copied")
+	}
+}
+
+func TestWorktreeincludeOneUnreadableFileDoesNotStopTheRest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 file")
+	}
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, "data", "a.txt"), "A")
+	mustWrite(t, filepath.Join(f.root, "data", "b.txt"), "B")
+	if err := os.Chmod(filepath.Join(f.root, "data", "a.txt"), 0); err != nil {
+		t.Fatal(err)
+	}
+	f.included = "data/a.txt\x00data/b.txt\x00"
+	f.ignored = f.included
+	// A start repeats the pass, so it has to survive the same file.
+	for _, mode := range []provisionMode{overwriteCopies, keepWorktreeCopies} {
+		out.Reset()
+		if err := provision(context.Background(), o, dest, mode); err != nil {
+			t.Fatalf("an unreadable file must not fail provision: %v", err)
+		}
+		if !strings.Contains(out.String(), "warning: data/a.txt not copied") {
+			t.Fatalf("the unreadable file is named in a warning, got %q", out.String())
+		}
+		if got := mustRead(t, filepath.Join(dest, "data", "b.txt")); got != "B" {
+			t.Fatalf("b.txt = %q, the others are still copied", got)
+		}
+	}
+}
+
+func TestWorktreeincludeMatchingNothingIgnoredStaysSilent(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, "notignored.txt"), "1")
+	f.included = "notignored.txt\x00"
+	f.noneIgnored = true // check-ignore exits 1 when it ignores none of them
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("nothing ignored is not a failure, got %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(dest, "notignored.txt")); err == nil {
+		t.Fatal("a file git does not ignore must stay out")
+	}
+	call := lastCall(f, "--exclude-from")
+	if !strings.Contains(call, "--others --ignored") || strings.Contains(call, "--exclude-standard") {
+		t.Fatalf("the listing must rely on .worktreeinclude alone, got %q", call)
+	}
+}
+
+func TestWorktreeincludeReadsTheMainCheckoutsFile(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	if err := os.Remove(filepath.Join(f.root, ".worktreeinclude")); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(dest, ".worktreeinclude"), ".env.local\n")
+	mustWrite(t, filepath.Join(f.root, ".env.local"), "1")
+	f.included = ".env.local\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if out.Len() != 0 || gitWasAskedAbout(f, "--exclude-from") {
+		t.Fatalf("the branch's own .worktreeinclude is never read, got %q %v", out.String(), f.fake.Lines())
+	}
+	if _, err := os.Stat(filepath.Join(dest, ".env.local")); err == nil {
+		t.Fatal("nothing may be copied without the main checkout's file")
+	}
+}
+
+func TestWorktreeincludeOnCreateOverwritesWhatTheWorktreeHolds(t *testing.T) {
+	f := newFixture(t)
+	o, dest, _ := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, ".env.local"), "main")
+	mustWrite(t, filepath.Join(dest, ".env.local"), "stale")
+	f.included = ".env.local\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if got := mustRead(t, filepath.Join(dest, ".env.local")); got != "main" {
+		t.Fatalf(".env.local = %q, create takes the main checkout as the reference", got)
 	}
 }
 
@@ -283,6 +390,9 @@ func TestWorktreeincludeOnStartKeepsAnEditAndRestoresAGap(t *testing.T) {
 	}
 	if got := mustRead(t, filepath.Join(dest, "b.local")); got != "main" {
 		t.Errorf("b.local = %q, a missing file comes back", got)
+	}
+	if call := lastCall(f, "-- a.local"); call != "" {
+		t.Errorf("a file the worktree holds needs no git call, got %q", call)
 	}
 }
 

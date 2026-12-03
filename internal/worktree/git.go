@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/Hy0sh/worktree-manager/internal/config"
 	"github.com/Hy0sh/worktree-manager/internal/execx"
 	"github.com/Hy0sh/worktree-manager/internal/stack"
 )
@@ -175,22 +176,17 @@ func refExists(ctx context.Context, o Options, ref string) bool {
 	return err == nil
 }
 
-// tracked reports whether git follows a file, in which case wtm must not
-// rewrite it.
-// includedIgnored lists, relative to the main checkout, the untracked files that
-// .worktreeinclude matches and git's own ignore rules also ignore. With --ignored
-// and no --exclude-standard, .worktreeinclude is the only exclude source of the
-// first call, so git applies full .gitignore syntax to it; the second call keeps
-// what the repository really ignores. NUL-separated both ways, and the
-// candidates go through stdin: a pattern like node_modules/ lists thousands.
+// includedIgnored lists the untracked files .worktreeinclude matches that git
+// also ignores. Without --exclude-standard that file is the only exclude source
+// of the first call; NUL-separated, candidates via stdin (node_modules/ lists thousands).
 func includedIgnored(ctx context.Context, o Options) ([]string, error) {
 	root := o.Project.Dir
 	listed, err := o.Runner.Run(ctx, execx.Cmd{
 		Name: "git",
-		Args: []string{"-C", root, "ls-files", "-z", "--others", "--ignored", "--exclude-from=" + worktreeincludeFile},
+		Args: []string{"-C", root, "ls-files", "-z", "--others", "--ignored", "--exclude-from=" + config.WorktreeincludeFile},
 	})
 	if err != nil {
-		return nil, fmt.Errorf("listing the files %s matches: %w", worktreeincludeFile, err)
+		return nil, fmt.Errorf("listing the files %s matches: %w", config.WorktreeincludeFile, err)
 	}
 	if listed.Stdout == "" {
 		return nil, nil
@@ -217,12 +213,22 @@ func includedIgnored(ctx context.Context, o Options) ([]string, error) {
 	return paths, nil
 }
 
-func tracked(ctx context.Context, o Options, dir, name string) bool {
+// tracked reports whether git follows a file, in which case wtm must not
+// rewrite it. Exit 1 means untracked; any other failure is an error. The name
+// is literal: a file called [ab].txt is no glob, and -x no option.
+func tracked(ctx context.Context, o Options, dir, name string) (bool, error) {
 	_, err := o.Runner.Run(ctx, execx.Cmd{
 		Name: "git",
-		Args: []string{"-C", dir, "ls-files", "--error-unmatch", name},
+		Args: []string{"--literal-pathspecs", "-C", dir, "ls-files", "--error-unmatch", "--", name},
 	})
-	return err == nil
+	if err == nil {
+		return true, nil
+	}
+	var cmdErr *execx.Error
+	if errors.As(err, &cmdErr) && cmdErr.ExitCode == 1 {
+		return false, nil
+	}
+	return false, err
 }
 
 func lockReason(wt stack.Worktree) string {

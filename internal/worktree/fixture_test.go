@@ -45,12 +45,10 @@ type fixture struct {
 	// answer without moving the directory.
 	cwd         string
 	cwdDetached bool
-	// included is what `ls-files --exclude-from` lists and ignored what
-	// `check-ignore` confirms, both NUL-separated like git's -z output: only
-	// git's verdict is faked, the files themselves are real. ignoreStdin keeps
-	// what was fed to check-ignore, includeErr makes the listing fail.
+	// included and ignored are what `ls-files --exclude-from` and `check-ignore`
+	// answer, NUL-separated; ignoreStdin keeps what check-ignore read.
 	included, ignored, ignoreStdin string
-	includeErr                     bool
+	includeErr, noneIgnored        bool // listing fails / check-ignore exits 1
 }
 
 // worktreePath is where the fixture puts a branch: a foreign path when one was
@@ -110,6 +108,9 @@ func newFixture(t *testing.T) *fixture {
 				b, _ := io.ReadAll(c.Stdin)
 				f.ignoreStdin = string(b)
 			}
+			if f.noneIgnored {
+				return execx.Result{ExitCode: 1}, &execx.Error{ExitCode: 1}
+			}
 			return execx.Result{Stdout: f.ignored}, nil
 		case strings.Contains(line, "ls-files --error-unmatch"):
 			// tracked() concludes on err == nil, so answering everything
@@ -118,7 +119,7 @@ func newFixture(t *testing.T) *fixture {
 			if f.envTracked {
 				return execx.Result{Stdout: ".env\n"}, nil
 			}
-			return execx.Result{ExitCode: 1}, errors.New("did not match any file(s) known to git")
+			return execx.Result{ExitCode: 1}, &execx.Error{ExitCode: 1}
 		case strings.HasSuffix(line, " remote"):
 			return execx.Result{Stdout: strings.Join(f.remotes, "\n") + "\n"}, nil
 		case strings.Contains(line, "fetch --quiet"):

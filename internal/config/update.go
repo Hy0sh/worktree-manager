@@ -11,11 +11,10 @@ import (
 // "leave it alone": an edit must not reset what it says nothing about, the port
 // offset and the recorded worktree indices first of all.
 type ProjectUpdate struct {
-	Dir          *string
-	BaseBranch   *string
-	Dump         *bool
-	GitContainer *bool
-	// Worktreeinclude switches the .worktreeinclude copy on or off.
+	Dir             *string
+	BaseBranch      *string
+	Dump            *bool
+	GitContainer    *bool
 	Worktreeinclude *bool
 	PostCreate      *string
 
