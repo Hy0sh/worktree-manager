@@ -16,6 +16,8 @@ import (
 	"github.com/Hy0sh/worktree-manager/internal/gitx"
 )
 
+const worktreeincludeFile = ".worktreeinclude"
+
 // runProjectStepper asks for what a project needs, each answer defaulting to
 // what it carries. inheritedBase applies while the project names no base of its
 // own. A nil runner skips the checks against the repository.
@@ -59,6 +61,18 @@ func runProjectStepper(runner execx.Runner, p *prompter, current config.Project,
 		return u, err
 	}
 	u.PostCreate = &postCreate
+
+	// Asked only where it applies: the file exists, or the setting is on and
+	// may be turned off.
+	if _, err := os.Stat(filepath.Join(dir, worktreeincludeFile)); err == nil || current.Worktreeinclude {
+		p.explain("the .worktreeinclude at the project root lists git-ignored files (.env.local, ...)",
+			"Claude Code copies into its worktrees; wtm can copy them into yours as well")
+		include, err := p.askYesNo("copy the ignored files .worktreeinclude lists into each worktree?", current.Worktreeinclude)
+		if err != nil {
+			return u, err
+		}
+		u.Worktreeinclude = &include
+	}
 
 	// Nobody can answer this one without knowing VirtioFS, and the compose file
 	// already knows: it is asked when a volume mounts the git-dir, or to turn

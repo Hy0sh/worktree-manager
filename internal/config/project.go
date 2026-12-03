@@ -13,6 +13,10 @@ type Project struct {
 	// projects whose compose bind-mounts the git directory into a container
 	// (macOS/VirtioFS cannot mount the pointer file a linked worktree uses).
 	GitContainer bool `json:"git_container,omitempty"`
+	// Worktreeinclude copies the git-ignored files the .worktreeinclude at the
+	// project root lists (Claude Code's convention) into each worktree. Off by
+	// default: it copies local secrets, which a project must choose.
+	Worktreeinclude bool `json:"worktreeinclude,omitempty"`
 	// PortOffset shifts every rebased port: the formula knows only the default
 	// port, the index and the stride, so without it two projects whose database
 	// listens on 5432 clash. Zero for the first, which keeps its ports.

@@ -1,9 +1,21 @@
 package config
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 )
+
+// A config.json written before the setting existed must keep behaving as it did.
+func TestAProjectWithoutTheWorktreeincludeKeyLoadsItOff(t *testing.T) {
+	var p Project
+	if err := json.Unmarshal([]byte(`{"dir": "/repo", "dump": true}`), &p); err != nil {
+		t.Fatal(err)
+	}
+	if p.Worktreeinclude {
+		t.Fatal("worktreeinclude must default to off")
+	}
+}
 
 // A project that says nothing about its database still gets the layout most
 // compose files use, and never a zero value.
