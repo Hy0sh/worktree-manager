@@ -2,6 +2,7 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -176,6 +177,46 @@ func refExists(ctx context.Context, o Options, ref string) bool {
 
 // tracked reports whether git follows a file, in which case wtm must not
 // rewrite it.
+// includedIgnored lists, relative to the main checkout, the untracked files that
+// .worktreeinclude matches and git's own ignore rules also ignore. With --ignored
+// and no --exclude-standard, .worktreeinclude is the only exclude source of the
+// first call, so git applies full .gitignore syntax to it; the second call keeps
+// what the repository really ignores. NUL-separated both ways, and the
+// candidates go through stdin: a pattern like node_modules/ lists thousands.
+func includedIgnored(ctx context.Context, o Options) ([]string, error) {
+	root := o.Project.Dir
+	listed, err := o.Runner.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: []string{"-C", root, "ls-files", "-z", "--others", "--ignored", "--exclude-from=" + worktreeincludeFile},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("listing the files %s matches: %w", worktreeincludeFile, err)
+	}
+	if listed.Stdout == "" {
+		return nil, nil
+	}
+	confirmed, err := o.Runner.Run(ctx, execx.Cmd{
+		Name:  "git",
+		Args:  []string{"-C", root, "check-ignore", "-z", "--stdin"},
+		Stdin: strings.NewReader(listed.Stdout),
+	})
+	if err != nil {
+		// check-ignore exits 1 when none of the paths is ignored.
+		var cmdErr *execx.Error
+		if errors.As(err, &cmdErr) && cmdErr.ExitCode == 1 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("checking which of them git ignores: %w", err)
+	}
+	var paths []string
+	for _, p := range strings.Split(confirmed.Stdout, "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}
+
 func tracked(ctx context.Context, o Options, dir, name string) bool {
 	_, err := o.Runner.Run(ctx, execx.Cmd{
 		Name: "git",

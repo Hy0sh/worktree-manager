@@ -45,6 +45,12 @@ type fixture struct {
 	// answer without moving the directory.
 	cwd         string
 	cwdDetached bool
+	// included is what `ls-files --exclude-from` lists and ignored what
+	// `check-ignore` confirms, both NUL-separated like git's -z output: only
+	// git's verdict is faked, the files themselves are real. ignoreStdin keeps
+	// what was fed to check-ignore, includeErr makes the listing fail.
+	included, ignored, ignoreStdin string
+	includeErr                     bool
 }
 
 // worktreePath is where the fixture puts a branch: a foreign path when one was
@@ -94,6 +100,17 @@ func newFixture(t *testing.T) *fixture {
 				return execx.Result{Stdout: "abc123\n"}, nil
 			}
 			return execx.Result{ExitCode: 1}, errors.New("unknown revision")
+		case strings.Contains(line, "ls-files") && strings.Contains(line, "--exclude-from"):
+			if f.includeErr {
+				return execx.Result{ExitCode: 128}, errors.New("not a git repository")
+			}
+			return execx.Result{Stdout: f.included}, nil
+		case strings.Contains(line, "check-ignore"):
+			if c.Stdin != nil {
+				b, _ := io.ReadAll(c.Stdin)
+				f.ignoreStdin = string(b)
+			}
+			return execx.Result{Stdout: f.ignored}, nil
 		case strings.Contains(line, "ls-files --error-unmatch"):
 			// tracked() concludes on err == nil, so answering everything
 			// successfully would make git look like it versions every file, and

@@ -474,6 +474,7 @@ The project answers what it can, and each answer becomes the default offered:
 | services besides the database | only asked when the service depends on others, named in the question |
 | variables | the database variables the service's compose `environment:` sets, the name replaced by `{{database}}` |
 | `.git-container` | only asked when a volume mounts `.git` |
+| `.worktreeinclude` | only asked when that file exists at the project root |
 
 The walk ends on a summary of what the answers change, saved only
 once confirmed; `create` then prints the next commands to run.
@@ -911,6 +912,27 @@ wtm project edit my-app --copy .env.local --copy 'config/*.local.json'
 
 A match git tracks stays the branch's own, and a directory is not copied: name
 the files in it.
+
+A project that already keeps a `.worktreeinclude` for Claude Code can reuse it.
+Off by default, since it copies local secrets: `wtm project edit my-app
+--worktreeinclude` turns it on (`--worktreeinclude=false` off), and `wtm project
+create` asks when the file exists. Until then `wtm create` notes that it found
+the file and did not apply it. Once on, the file at the root of the main
+checkout (the branch's own copy is never read) uses `.gitignore` syntax, and a
+file is copied only if it matches and git ignores it too:
+
+```gitignore
+.env.local
+config/*.local.json
+!config/ci.local.json
+```
+
+It adds to `copy` and applies on create, `start` and `adopt`, with the same
+rules: a tracked file stays the branch's, and `start` leaves a file edited in the
+worktree alone. A pattern naming an ignored directory (`cache/`) copies every file
+git finds under it, with no cap, so `node_modules/` here means a big copy. Unlike
+Claude Code, a file inside an ignored directory is reached by any pattern
+matching it, since git does the matching.
 
 None of it belongs in a commit, and a project's `.gitignore` knows nothing
 about names wtm invented, so wtm records them in the repository's

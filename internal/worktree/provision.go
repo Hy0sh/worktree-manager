@@ -23,6 +23,9 @@ const (
 	snapshotLink     = ".db-snapshot"
 )
 
+// worktreeincludeFile is Claude Code's convention, read from the main checkout.
+const worktreeincludeFile = ".worktreeinclude"
+
 // skipDirs are never descended into when looking for *.env files.
 var skipDirs = map[string]bool{".git": true, ".worktrees": true, "node_modules": true, ".claude": true}
 
@@ -61,6 +64,9 @@ func provision(ctx context.Context, o Options, dest string, mode provisionMode) 
 	}
 	if err := copyListed(ctx, o, dest, mode); err != nil {
 		return fmt.Errorf("copying the files listed in copy: %w", err)
+	}
+	if err := copyIncluded(ctx, o, dest, mode); err != nil {
+		return fmt.Errorf("copying the files %s lists: %w", worktreeincludeFile, err)
 	}
 	if err := copyComposeOverrides(o.Project.Dir, dest, mode, o.logf); err != nil {
 		return fmt.Errorf("copying compose overrides: %w", err)
@@ -233,26 +239,84 @@ func copyListed(ctx context.Context, o Options, dest string, mode provisionMode)
 			if err != nil {
 				return err
 			}
-			info, err := os.Lstat(path)
+			ok, err := mayLeaveProject(ctx, o, dest, rootReal, path, rel)
 			if err != nil {
 				return err
 			}
-			// Glob walks through a directory symlink in the middle of the pattern,
-			// which the check on the leaf never sees.
-			dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-			switch {
-			case err != nil || !safefile.Within(rootReal, dir):
-				o.logf("warning: %s lies behind a symlink leading out of the project, not copied", rel)
-				continue
-			case info.IsDir():
-				o.logf("warning: %s is a directory, not copied: name the files in it", rel)
-				continue
-			case info.Mode()&fs.ModeSymlink != 0 && !linkStaysInside(rootReal, path, rel, o.logf):
-				continue
-			case tracked(ctx, o, dest, rel):
-				o.logf("warning: %s is tracked by git, the branch's own copy is kept", rel)
-				continue
+			if ok {
+				if err := copyFile(path, dest, filepath.Join(dest, rel), mode); err != nil {
+					return err
+				}
 			}
+		}
+	}
+	return nil
+}
+
+// mayLeaveProject is the one rule for what leaves the project's checkout into a
+// worktree, whichever list named the file; it says why when the answer is no.
+func mayLeaveProject(ctx context.Context, o Options, dest, rootReal, path, rel string) (bool, error) {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return false, err
+	}
+	// Glob walks through a directory symlink in the middle of the pattern,
+	// which the check on the leaf never sees.
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	switch {
+	case err != nil || !safefile.Within(rootReal, dir):
+		o.logf("warning: %s lies behind a symlink leading out of the project, not copied", rel)
+		return false, nil
+	case info.IsDir():
+		o.logf("warning: %s is a directory, not copied: name the files in it", rel)
+		return false, nil
+	case info.Mode()&fs.ModeSymlink != 0 && !linkStaysInside(rootReal, path, rel, o.logf):
+		return false, nil
+	case tracked(ctx, o, dest, rel):
+		o.logf("warning: %s is tracked by git, the branch's own copy is kept", rel)
+		return false, nil
+	}
+	return true, nil
+}
+
+// copyIncluded copies the git-ignored files the main checkout's .worktreeinclude
+// lists, on top of what copy names. Opt-in per project: it moves local secrets.
+func copyIncluded(ctx context.Context, o Options, dest string, mode provisionMode) error {
+	root := o.Project.Dir
+	if _, err := os.Stat(filepath.Join(root, worktreeincludeFile)); err != nil {
+		return nil
+	}
+	if !o.Project.Worktreeinclude {
+		// Said on create only: start and adopt would repeat it for a project
+		// that chose to leave the file unused.
+		if mode == overwriteCopies {
+			o.logf("note: %s found but not applied; enable it with: wtm project edit %s --worktreeinclude",
+				worktreeincludeFile, o.Name)
+		}
+		return nil
+	}
+	rels, err := includedIgnored(ctx, o)
+	if err != nil {
+		// Not worth failing the create: the stack comes up without these files.
+		o.logf("warning: %s not applied: %v", worktreeincludeFile, err)
+		return nil
+	}
+	rootReal, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return err
+	}
+	for _, rel := range rels {
+		// Git output is trusted no further than a hand-edited copy list.
+		if err := config.ValidateRelativePath("path", rel); err != nil {
+			o.logf("warning: %v, skipped", err)
+			continue
+		}
+		path := filepath.Join(root, rel)
+		ok, err := mayLeaveProject(ctx, o, dest, rootReal, path, rel)
+		if err != nil {
+			return err
+		}
+		if ok {
 			if err := copyFile(path, dest, filepath.Join(dest, rel), mode); err != nil {
 				return err
 			}

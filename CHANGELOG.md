@@ -7,6 +7,16 @@ behaviour, a patch bump carries fixes.
 
 ## [Unreleased]
 
+### Added
+
+- A project can set `worktreeinclude` (`wtm project edit <project>
+  --worktreeinclude`, asked by `wtm project create` when the file exists). Once
+  on, the `.worktreeinclude` at the root of the main checkout lists the
+  git-ignored files (`.env.local`, local configs) copied into each worktree on
+  create, `start` and `adopt`, on top of the project's `copy` list. Same syntax
+  and rule as Claude Code's: a file must match it and be ignored by git. Off by
+  default; `wtm create` notes a `.worktreeinclude` it did not apply.
+
 ## [1.8.1] - 2026-12-01
 
 ### Fixed
