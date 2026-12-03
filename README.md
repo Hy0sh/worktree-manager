@@ -474,7 +474,7 @@ The project answers what it can, and each answer becomes the default offered:
 | services besides the database | only asked when the service depends on others, named in the question |
 | variables | the database variables the service's compose `environment:` sets, the name replaced by `{{database}}` |
 | `.git-container` | only asked when a volume mounts `.git` |
-| `.worktreeinclude` | only asked when that file exists at the project root |
+| `.worktreeinclude` | only asked when that file exists at the project root, or when the setting is already on (to turn it off) |
 
 The walk ends on a summary of what the answers change, saved only
 once confirmed; `create` then prints the next commands to run.
@@ -904,7 +904,8 @@ already holds is left as it is, an env file tweaked for the task at hand being
 its own state and not a stale copy.
 
 Other files git leaves out, a `.env.local` or an editor's local settings, only
-follow when the project lists them, as patterns relative to its root:
+follow when the project lists them, as patterns relative to its root (or in a
+`.worktreeinclude`, below):
 
 ```sh
 wtm project edit my-app --copy .env.local --copy 'config/*.local.json'
@@ -915,8 +916,9 @@ the files in it.
 
 A project that already keeps a `.worktreeinclude` for Claude Code can reuse it.
 Off by default, since it copies local secrets: `wtm project edit my-app
---worktreeinclude` turns it on (`--worktreeinclude=false` off), and `wtm project
-create` asks when the file exists. Until then `wtm create` notes that it found
+--worktreeinclude` turns it on (`--worktreeinclude=false` off), and the questions
+of `wtm project create` (without `--dir`) and `edit` (without flags) ask when the
+file exists or the setting is already on. Until then `wtm create` notes that it found
 the file and did not apply it. Once on, the file at the root of the main
 checkout (the branch's own copy is never read) uses `.gitignore` syntax, and a
 file is copied only if it matches and git ignores it too:
@@ -927,9 +929,10 @@ config/*.local.json
 !config/ci.local.json
 ```
 
-It adds to `copy` and applies on create, `start` and `adopt`, with the same
+It adds to `copy` and applies on create, `start`, `adopt` and `switch`, with the same
 rules: a tracked file stays the branch's, and `start` leaves a file edited in the
-worktree alone. A pattern naming an ignored directory (`cache/`) copies every file
+worktree alone, and a file that cannot be read is named in a warning while the
+others are copied. A pattern naming an ignored directory (`cache/`) copies every file
 git finds under it, with no cap, so `node_modules/` here means a big copy. Unlike
 Claude Code, a file inside an ignored directory is reached by any pattern
 matching it, since git does the matching.
