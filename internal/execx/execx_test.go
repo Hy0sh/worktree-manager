@@ -18,6 +18,16 @@ func TestOSRunnerCapturesStdout(t *testing.T) {
 	}
 }
 
+func TestOSRunnerFeedsStdin(t *testing.T) {
+	res, err := OSRunner{}.Run(context.Background(), Cmd{Name: "cat", Stdin: strings.NewReader("from stdin")})
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if res.Stdout != "from stdin" {
+		t.Fatalf("stdout = %q, want the stdin", res.Stdout)
+	}
+}
+
 func TestOSRunnerStreamsToWriter(t *testing.T) {
 	var buf bytes.Buffer
 	res, err := OSRunner{}.Run(context.Background(), Cmd{
