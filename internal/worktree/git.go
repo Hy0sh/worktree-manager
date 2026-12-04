@@ -177,8 +177,8 @@ func refExists(ctx context.Context, o Options, ref string) bool {
 }
 
 // includedIgnored lists the untracked files .worktreeinclude matches that git
-// also ignores. Without --exclude-standard that file is the only exclude source
-// of the first call; NUL-separated, candidates via stdin (node_modules/ lists thousands).
+// also ignores. The listing uses .worktreeinclude alone (no --exclude-standard),
+// then check-ignore keeps what the repo's ignore rules ignore; candidates go in via stdin.
 func includedIgnored(ctx context.Context, o Options) ([]string, error) {
 	root := o.Project.Dir
 	listed, err := o.Runner.Run(ctx, execx.Cmd{
@@ -213,22 +213,52 @@ func includedIgnored(ctx context.Context, o Options) ([]string, error) {
 	return paths, nil
 }
 
-// tracked reports whether git follows a file, in which case wtm must not
-// rewrite it. Exit 1 means untracked; any other failure is an error. The name
-// is literal: a file called [ab].txt is no glob, and -x no option.
-func tracked(ctx context.Context, o Options, dir, name string) (bool, error) {
-	_, err := o.Runner.Run(ctx, execx.Cmd{
+// listTracked returns the paths git follows in dir, slash-separated. One
+// listing answers for every file: a spawn per file is minutes on node_modules/.
+// Names are matched as plain strings, so [ab].txt is no glob and -x no option.
+func listTracked(ctx context.Context, o Options, dir string) (map[string]bool, error) {
+	res, err := o.Runner.Run(ctx, execx.Cmd{
 		Name: "git",
-		Args: []string{"--literal-pathspecs", "-C", dir, "ls-files", "--error-unmatch", "--", name},
+		Args: []string{"-C", dir, "ls-files", "-z"},
 	})
-	if err == nil {
-		return true, nil
+	if err != nil {
+		return nil, err
 	}
-	var cmdErr *execx.Error
-	if errors.As(err, &cmdErr) && cmdErr.ExitCode == 1 {
-		return false, nil
+	files := map[string]bool{}
+	for _, p := range strings.Split(res.Stdout, "\x00") {
+		if p != "" {
+			files[p] = true
+		}
 	}
-	return false, err
+	return files, nil
+}
+
+// trackedFiles lists what git follows in a checkout the first time it is asked,
+// and says a failure once however many files it then refuses.
+type trackedFiles struct {
+	ctx    context.Context
+	o      Options
+	dir    string
+	loaded bool
+	files  map[string]bool
+	err    error
+	warned bool
+}
+
+func (t *trackedFiles) has(rel string) (bool, error) {
+	if !t.loaded {
+		t.files, t.err = listTracked(t.ctx, t.o, t.dir)
+		t.loaded = true
+	}
+	return t.files[filepath.ToSlash(rel)], t.err
+}
+
+func (t *trackedFiles) warnOnce() {
+	if t.warned {
+		return
+	}
+	t.warned = true
+	t.o.logf("warning: git could not list what the branch tracks, so no file that might be tracked is copied: %v", t.err)
 }
 
 func lockReason(wt stack.Worktree) string {

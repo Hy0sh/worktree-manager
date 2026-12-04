@@ -29,10 +29,11 @@ type fixture struct {
 	fetched      bool              // set when the fake handled a fetch
 	dockerLabels []string          // compose project labels `docker ps -a` reports
 	tracked      map[string]string // files the checkout carries, written by `worktree add`
-	// envTracked has git answer that .env is versioned, which stops wtm from
-	// writing the port block into it. Off by default: a project gitignoring its
-	// .env is the ordinary case, and it is the one where the ports are written.
-	envTracked bool
+	// versioned are the paths `git ls-files` lists in the worktree: a .env there
+	// stops wtm from writing the port block into it. Empty by default, a project
+	// gitignoring its .env being the ordinary case.
+	versioned  []string
+	lsFilesErr bool   // the tracked listing fails (git cannot answer)
 	lockReason string // set to have the listing report the worktree as locked
 	// foreign are the worktrees git lists outside .worktrees, branch -> path:
 	// what `wtm adopt` exists for.
@@ -112,14 +113,11 @@ func newFixture(t *testing.T) *fixture {
 				return execx.Result{ExitCode: 1}, &execx.Error{ExitCode: 1}
 			}
 			return execx.Result{Stdout: f.ignored}, nil
-		case strings.Contains(line, "ls-files --error-unmatch"):
-			// tracked() concludes on err == nil, so answering everything
-			// successfully would make git look like it versions every file, and
-			// the port block would never be written in any test.
-			if f.envTracked {
-				return execx.Result{Stdout: ".env\n"}, nil
+		case strings.Contains(line, "ls-files -z"):
+			if f.lsFilesErr {
+				return execx.Result{ExitCode: 128}, errors.New("not a git repository")
 			}
-			return execx.Result{ExitCode: 1}, &execx.Error{ExitCode: 1}
+			return execx.Result{Stdout: strings.Join(f.versioned, "\x00") + "\x00"}, nil
 		case strings.HasSuffix(line, " remote"):
 			return execx.Result{Stdout: strings.Join(f.remotes, "\n") + "\n"}, nil
 		case strings.Contains(line, "fetch --quiet"):

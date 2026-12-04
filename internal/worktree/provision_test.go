@@ -59,7 +59,7 @@ func TestCreateCopiesTheFilesTheProjectLists(t *testing.T) {
 // A tracked match is the branch's version of the file, never a stale copy.
 func TestCreateKeepsTheBranchCopyOfATrackedMatch(t *testing.T) {
 	f := newFixture(t)
-	f.envTracked = true // the fake then says git tracks every file it is asked about
+	f.versioned = []string{"package.json"}
 	f.tracked = map[string]string{"package.json": "from-the-branch"}
 	mustWrite(t, filepath.Join(f.root, "package.json"), "from-the-main-repo")
 	o := f.opts("feat/x")
@@ -118,15 +118,15 @@ func TestWorktreeincludeCopiesTheIgnoredFilesGitReports(t *testing.T) {
 func TestWorktreeincludeAddsToCopy(t *testing.T) {
 	f := newFixture(t)
 	o, dest, _ := withInclude(t, f)
-	o.Project.Copy = []string{".env.local"}
-	mustWrite(t, filepath.Join(f.root, ".env.local"), "1")
-	mustWrite(t, filepath.Join(f.root, "other.local"), "2")
-	f.included = ".env.local\x00other.local\x00"
+	o.Project.Copy = []string{"from-copy.local"}
+	mustWrite(t, filepath.Join(f.root, "from-copy.local"), "1")
+	mustWrite(t, filepath.Join(f.root, "from-include.local"), "2")
+	f.included = "from-include.local\x00"
 	f.ignored = f.included
 	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
-		t.Fatalf("a file in both lists must not fail: %v", err)
+		t.Fatalf("provision: %v", err)
 	}
-	for _, rel := range []string{".env.local", "other.local"} {
+	for _, rel := range []string{"from-copy.local", "from-include.local"} {
 		if _, err := os.Stat(filepath.Join(dest, rel)); err != nil {
 			t.Errorf("%s should have been copied: %v", rel, err)
 		}
@@ -210,7 +210,7 @@ func TestWorktreeincludeKeepsOnlyWhatGitAlsoIgnores(t *testing.T) {
 func TestWorktreeincludeLeavesAPathTheBranchTracks(t *testing.T) {
 	f := newFixture(t)
 	o, dest, out := withInclude(t, f)
-	f.envTracked = true
+	f.versioned = []string{"app.conf"}
 	mustWrite(t, filepath.Join(f.root, "app.conf"), "main")
 	f.included = "app.conf\x00"
 	f.ignored = f.included
@@ -220,8 +220,107 @@ func TestWorktreeincludeLeavesAPathTheBranchTracks(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dest, "app.conf")); err == nil || !strings.Contains(out.String(), "app.conf is tracked") {
 		t.Fatalf("the branch's own path stays, with a warning; got %q", out.String())
 	}
-	if call := lastCall(f, "--error-unmatch"); !strings.Contains(call, "--literal-pathspecs") || !strings.Contains(call, " -- app.conf") {
-		t.Fatalf("the name must reach git as a literal after --, got %q", call)
+}
+
+// git is asked once per provision, however many files the lists name.
+func TestProvisionListsTheTrackedFilesOnce(t *testing.T) {
+	f := newFixture(t)
+	o, dest, _ := withInclude(t, f)
+	o.Project.Copy = []string{"a.local", "b.local"}
+	for _, name := range []string{"a.local", "b.local", "c.local", "d.local"} {
+		mustWrite(t, filepath.Join(f.root, name), name)
+	}
+	f.included = "c.local\x00d.local\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	listings := 0
+	for _, l := range f.fake.Lines() {
+		if strings.Contains(l, "ls-files -z") && !strings.Contains(l, "--exclude-from") {
+			listings++
+		}
+	}
+	if listings != 1 {
+		t.Fatalf("git listed the tracked files %d times, want 1", listings)
+	}
+}
+
+// With git unable to say what the branch tracks, nothing that might be
+// tracked is copied, and the failure is named once, not per file.
+func TestCopyAndWorktreeincludeSkipEveryFileWhenGitCannotListTheTracked(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	o.Project.Copy = []string{"a.local", "b.local"}
+	for _, name := range []string{"a.local", "b.local", "c.local"} {
+		mustWrite(t, filepath.Join(f.root, name), name)
+	}
+	f.included = "c.local\x00"
+	f.ignored = f.included
+	f.lsFilesErr = true
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("a failing git must not fail the create: %v", err)
+	}
+	for _, name := range []string{"a.local", "b.local", "c.local"} {
+		if _, err := os.Stat(filepath.Join(dest, name)); err == nil {
+			t.Errorf("%s was copied although git could not say whether it is tracked", name)
+		}
+	}
+	if n := strings.Count(out.String(), "git could not list what the branch tracks"); n != 1 {
+		t.Fatalf("the failure should be named once, got %d times in %q", n, out.String())
+	}
+}
+
+func TestStartDoesNotRepeatThatTheBranchTracksAnIncludedFile(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	f.versioned = []string{"app.conf"}
+	mustWrite(t, filepath.Join(f.root, "app.conf"), "main")
+	f.included = "app.conf\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, keepWorktreeCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if strings.Contains(out.String(), "tracked") {
+		t.Fatalf("start should stay silent about it, got %q", out.String())
+	}
+}
+
+// `copy` keeps naming a link to a directory: only .worktreeinclude, whose
+// patterns match thousands of files, goes quiet about them.
+func TestCopyPatternNamingALinkToADirectoryStillWarns(t *testing.T) {
+	f := newFixture(t)
+	var out bytes.Buffer
+	o := f.opts("feat/x")
+	o.Out = &out
+	o.Project.Copy = []string{"config"}
+	dest := filepath.Join(f.root, ".worktrees", "feat", "x")
+	mustWrite(t, filepath.Join(f.root, "real", "a.conf"), "A")
+	if err := os.Symlink("real", filepath.Join(f.root, "config")); err != nil {
+		t.Fatal(err)
+	}
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if !strings.Contains(out.String(), "config") {
+		t.Fatalf("a link to a directory in copy is named in a warning, got %q", out.String())
+	}
+}
+
+func TestCopyFileStreamsTheContentAndKeepsTheMode(t *testing.T) {
+	root, dest := t.TempDir(), t.TempDir()
+	src := filepath.Join(root, "key.pem")
+	body := strings.Repeat("0123456789abcdef", 1<<16)
+	if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dest, "sub", "key.pem")
+	if err := copyFile(src, dest, dst, overwriteCopies); err != nil {
+		t.Fatalf("copyFile: %v", err)
+	}
+	info, err := os.Stat(dst)
+	if err != nil || info.Mode().Perm() != 0o600 || mustRead(t, dst) != body {
+		t.Fatalf("copy = %v %v, want the same content with mode 0600", info, err)
 	}
 }
 

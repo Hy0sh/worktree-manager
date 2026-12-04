@@ -153,7 +153,7 @@ func TestCreateWritesTheAllocatedPortsIntoTheWorktreeEnv(t *testing.T) {
 // worktree on every start. The generated compose file carries the ports then.
 func TestCreateLeavesATrackedEnvAloneAndSaysSo(t *testing.T) {
 	f := newFixture(t)
-	f.envTracked = true
+	f.versioned = []string{".env"}
 	mustWrite(t, filepath.Join(f.root, ".env"), "ROOT=1")
 	var out bytes.Buffer
 	o := f.opts("feat/x")
@@ -195,7 +195,7 @@ func TestCreateLeavesATrackedEnvAloneAndSaysSo(t *testing.T) {
 // none: compose reads it from wtm's environment instead, on up as on exec.
 func TestATrackedEnvStillGivesComposeThePortVariables(t *testing.T) {
 	f := newFixture(t)
-	f.envTracked = true
+	f.versioned = []string{".env"}
 	mustWrite(t, filepath.Join(f.root, ".env"), "ROOT=1")
 	o := f.opts("feat/x")
 	if err := Create(context.Background(), o); err != nil {
@@ -226,7 +226,7 @@ func TestATrackedEnvStillGivesComposeThePortVariables(t *testing.T) {
 // URL built from ${HTTP_PORT} needs the variable, which no compose file sets.
 func TestEnvHandsAShellWhatRunSets(t *testing.T) {
 	f := newFixture(t)
-	f.envTracked = true
+	f.versioned = []string{".env"}
 	mustWrite(t, filepath.Join(f.root, ".env"), "ROOT=1")
 	o := f.opts("feat/x")
 	if err := Create(context.Background(), o); err != nil {

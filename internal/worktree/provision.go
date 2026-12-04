@@ -44,6 +44,7 @@ const (
 // provision lays down what the stack needs beside the checkout: the git-dir
 // link, the .env, copy-listed, .worktreeinclude and compose override copies,
 // the link to the central backup.
+//
 // The two symlinks are always rewritten, they carry no local state.
 func provision(ctx context.Context, o Options, dest string, mode provisionMode) error {
 	// Keeping those artifacts out of git is a convenience, not something the
@@ -60,10 +61,11 @@ func provision(ctx context.Context, o Options, dest string, mode provisionMode) 
 	if err := copyEnvFiles(o.Project.Dir, dest, mode, o.logf); err != nil {
 		return fmt.Errorf("copying .env files: %w", err)
 	}
-	if err := copyListed(ctx, o, dest, mode); err != nil {
+	tracked := &trackedFiles{ctx: ctx, o: o, dir: dest}
+	if err := copyListed(o, dest, mode, tracked); err != nil {
 		return fmt.Errorf("copying the files listed in copy: %w", err)
 	}
-	if err := copyIncluded(ctx, o, dest, mode); err != nil {
+	if err := copyIncluded(ctx, o, dest, mode, tracked); err != nil {
 		return fmt.Errorf("copying the files %s lists: %w", config.WorktreeincludeFile, err)
 	}
 	if err := copyComposeOverrides(o.Project.Dir, dest, mode, o.logf); err != nil {
@@ -215,7 +217,7 @@ func linkStaysInside(rootReal, path, rel string, logf func(string, ...any)) bool
 // copyListed copies the files the project names in `copy`. A tracked match is
 // the branch's own and stays: `*.json` would otherwise swap package.json for
 // the main checkout's.
-func copyListed(ctx context.Context, o Options, dest string, mode provisionMode) error {
+func copyListed(o Options, dest string, mode provisionMode, tracked *trackedFiles) error {
 	if len(o.Project.Copy) == 0 {
 		return nil
 	}
@@ -237,7 +239,7 @@ func copyListed(ctx context.Context, o Options, dest string, mode provisionMode)
 			if err != nil {
 				return err
 			}
-			ok, err := mayLeaveProject(ctx, o, dest, rootReal, path, rel)
+			ok, err := mayLeaveProject(o, tracked, rootReal, path, rel, true)
 			if err != nil {
 				return err
 			}
@@ -253,7 +255,9 @@ func copyListed(ctx context.Context, o Options, dest string, mode provisionMode)
 
 // mayLeaveProject is the one rule for what leaves the project's checkout into a
 // worktree, whichever list named the file; it says why when the answer is no.
-func mayLeaveProject(ctx context.Context, o Options, dest, rootReal, path, rel string) (bool, error) {
+// sayTracked: start repeats the pass, and a file the branch versions would be
+// named every time.
+func mayLeaveProject(o Options, tracked *trackedFiles, rootReal, path, rel string, sayTracked bool) (bool, error) {
 	info, err := os.Lstat(path)
 	if err != nil {
 		return false, err
@@ -268,19 +272,18 @@ func mayLeaveProject(ctx context.Context, o Options, dest, rootReal, path, rel s
 	case info.IsDir():
 		o.logf("warning: %s is a directory, not copied: name the files in it", rel)
 		return false, nil
-	case isLinkToDirectory(path):
-		// node_modules/.bin holds dozens: a directory is no file to copy.
-		return false, nil
 	case info.Mode()&fs.ModeSymlink != 0 && !linkStaysInside(rootReal, path, rel, o.logf):
 		return false, nil
 	}
-	isTracked, err := tracked(ctx, o, dest, rel)
+	isTracked, err := tracked.has(rel)
 	switch {
 	case err != nil:
-		o.logf("warning: %s not copied, git could not say whether it tracks it: %v", rel, err)
+		tracked.warnOnce()
 		return false, nil
 	case isTracked:
-		o.logf("warning: %s is tracked by git, the branch's own copy is kept", rel)
+		if sayTracked {
+			o.logf("warning: %s is tracked by git, the branch's own copy is kept", rel)
+		}
 		return false, nil
 	}
 	return true, nil
@@ -297,9 +300,12 @@ func isLinkToDirectory(path string) bool {
 
 // copyIncluded copies the git-ignored files the main checkout's .worktreeinclude
 // lists, on top of what copy names. Opt-in per project: it moves local secrets.
-func copyIncluded(ctx context.Context, o Options, dest string, mode provisionMode) error {
+func copyIncluded(ctx context.Context, o Options, dest string, mode provisionMode, tracked *trackedFiles) error {
 	root := o.Project.Dir
 	if _, err := os.Stat(filepath.Join(root, config.WorktreeincludeFile)); err != nil {
+		if !os.IsNotExist(err) {
+			o.logf("warning: %s not applied: %v", config.WorktreeincludeFile, err)
+		}
 		return nil
 	}
 	if !o.Project.Worktreeinclude {
@@ -333,9 +339,14 @@ func copyIncluded(ctx context.Context, o Options, dest string, mode provisionMod
 			continue
 		}
 		path := filepath.Join(root, rel)
+		// pnpm fills node_modules with links to directories: no file to copy,
+		// and nothing worth a warning among thousands of matches.
+		if isLinkToDirectory(path) {
+			continue
+		}
 		// One unreadable file (root-only, made by docker) must not stop the
 		// create, nor every later start.
-		ok, err := mayLeaveProject(ctx, o, dest, rootReal, path, rel)
+		ok, err := mayLeaveProject(o, tracked, rootReal, path, rel, mode == overwriteCopies)
 		if err == nil && ok {
 			err = copyFile(path, dest, dst, mode)
 		}
@@ -392,9 +403,10 @@ func copyFile(src, root, dst string, mode provisionMode) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(src)
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	return safefile.Write(root, dst, data, info.Mode().Perm())
+	defer in.Close()
+	return safefile.Copy(root, dst, in, info.Mode().Perm())
 }

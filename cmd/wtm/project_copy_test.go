@@ -42,7 +42,8 @@ func TestWorktreeincludeFlagSwitchesTheSettingBothWays(t *testing.T) {
 		if err != nil {
 			t.Fatalf("update %v: %v", tc.args, err)
 		}
-		if (u.Worktreeinclude == nil) != (tc.want == nil) || (tc.want != nil && *u.Worktreeinclude != *tc.want) {
+		gotNil, wantNil := u.Worktreeinclude == nil, tc.want == nil
+		if gotNil != wantNil || (!gotNil && *u.Worktreeinclude != *tc.want) {
 			t.Fatalf("%v: worktreeinclude = %v, want %v", tc.args, u.Worktreeinclude, tc.want)
 		}
 	}

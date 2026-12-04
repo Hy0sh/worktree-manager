@@ -336,10 +336,10 @@ func TestStepperSkipsTheGitContainerQuestionWithoutAGitMount(t *testing.T) {
 	}
 }
 
-// The .worktreeinclude question only means something where the file exists, or
-// where the setting is on and might be turned off.
 func ptr(s string) *string { return &s }
 
+// The .worktreeinclude question only means something where the file exists, or
+// where the setting is on and might be turned off.
 func TestStepperAsksAboutWorktreeincludeOnlyWhereItApplies(t *testing.T) {
 	dir := repoWithCompose(t)
 	run := func(current config.Project, answer *string) (config.ProjectUpdate, string) {
@@ -368,6 +368,9 @@ func TestStepperAsksAboutWorktreeincludeOnlyWhereItApplies(t *testing.T) {
 	}
 	if u, _ := run(config.Project{}, ptr("y")); u.Worktreeinclude == nil || !*u.Worktreeinclude {
 		t.Fatalf("file present, answered y: it should be turned on, got %v", u.Worktreeinclude)
+	}
+	if u, _ := run(config.Project{Worktreeinclude: true}, ptr("")); u.Worktreeinclude == nil || !*u.Worktreeinclude {
+		t.Fatalf("setting on, plain enter: it must stay on, got %v", u.Worktreeinclude)
 	}
 }
 

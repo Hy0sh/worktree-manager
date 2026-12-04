@@ -7,6 +7,12 @@ behaviour, a patch bump carries fixes.
 
 ## [Unreleased]
 
+### Changed
+
+- When git cannot say which files the branch tracks, `copy` now skips the files
+  it would have copied and says so once, instead of copying them over a file the
+  branch may version.
+
 ### Added
 
 - A project can set `worktreeinclude` (`wtm project edit <project>
