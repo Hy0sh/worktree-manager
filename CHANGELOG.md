@@ -7,6 +7,25 @@ behaviour, a patch bump carries fixes.
 
 ## [Unreleased]
 
+### Added
+
+- A project can set `worktreeinclude` (`wtm project edit <project>
+  --worktreeinclude`; the questions of `wtm project create` without `--dir` and
+  of `edit` without flags ask when the file exists or the setting is on). Once
+  on, the `.worktreeinclude` at the root of the main checkout lists the
+  git-ignored files (`.env.local`, local configs) copied into each worktree on
+  create, `start`, `adopt` and `switch`, on top of the project's `copy` list.
+  Same `.gitignore` syntax as Claude Code's, but a file must also be ignored by
+  git, and a file inside an ignored directory is reached by any pattern
+  matching it. Off by default; `wtm create` notes a `.worktreeinclude` it did
+  not apply.
+
+### Changed
+
+- When git cannot say which files the branch tracks, `copy` now skips the files
+  it would have copied and says so once, instead of copying them over a file the
+  branch may version.
+
 ## [1.8.1] - 2026-12-01
 
 ### Fixed

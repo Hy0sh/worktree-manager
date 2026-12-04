@@ -8,6 +8,19 @@ import (
 func str(s string) *string { return &s }
 func flag(b bool) *bool    { return &b }
 
+func TestApplyReportsTheWorktreeincludeSwitch(t *testing.T) {
+	p, changes := ProjectUpdate{Worktreeinclude: flag(true)}.Apply(Project{})
+	if !p.Worktreeinclude || len(changes) != 1 || changes[0].Field != "worktreeinclude" || changes[0].To != "true" {
+		t.Fatalf("project = %+v, changes = %+v", p, changes)
+	}
+	if _, changes := (ProjectUpdate{Worktreeinclude: flag(true)}).Apply(p); len(changes) != 0 {
+		t.Fatalf("the same value is no change: %+v", changes)
+	}
+	if (ProjectUpdate{Worktreeinclude: flag(false)}).IsEmpty() {
+		t.Fatal("an update naming only worktreeinclude is not empty")
+	}
+}
+
 // The port offset and the recorded indices are what keep running stacks
 // reachable: an edit that resets them would rename every compose project.
 func TestApplyLeavesUntouchedFieldsAlone(t *testing.T) {

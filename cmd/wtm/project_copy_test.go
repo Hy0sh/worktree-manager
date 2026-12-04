@@ -28,6 +28,29 @@ func TestCopyReplacesTheListAndAnEmptyOneClearsIt(t *testing.T) {
 	}
 }
 
+func TestWorktreeincludeFlagSwitchesTheSettingBothWays(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want *bool
+	}{
+		{[]string{"--worktreeinclude"}, flagValue(true)},
+		{[]string{"--worktreeinclude=false"}, flagValue(false)},
+		{nil, nil},
+	} {
+		f, cmd := parsedFlags(t, tc.args...)
+		u, err := f.update(cmd)
+		if err != nil {
+			t.Fatalf("update %v: %v", tc.args, err)
+		}
+		gotNil, wantNil := u.Worktreeinclude == nil, tc.want == nil
+		if gotNil != wantNil || (!gotNil && *u.Worktreeinclude != *tc.want) {
+			t.Fatalf("%v: worktreeinclude = %v, want %v", tc.args, u.Worktreeinclude, tc.want)
+		}
+	}
+}
+
+func flagValue(b bool) *bool { return &b }
+
 func TestEmptyExtraDatabaseClearsTheList(t *testing.T) {
 	f, cmd := parsedFlags(t, "--extra-database", "")
 	u, err := f.update(cmd)

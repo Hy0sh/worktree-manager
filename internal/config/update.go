@@ -11,11 +11,12 @@ import (
 // "leave it alone": an edit must not reset what it says nothing about, the port
 // offset and the recorded worktree indices first of all.
 type ProjectUpdate struct {
-	Dir          *string
-	BaseBranch   *string
-	Dump         *bool
-	GitContainer *bool
-	PostCreate   *string
+	Dir             *string
+	BaseBranch      *string
+	Dump            *bool
+	GitContainer    *bool
+	Worktreeinclude *bool
+	PostCreate      *string
 
 	ReadyTimeout  *string
 	ReadyInterval *string
@@ -48,7 +49,7 @@ type ProjectUpdate struct {
 // "change this one field" from "walk me through the settings".
 func (u ProjectUpdate) IsEmpty() bool {
 	return u.Dir == nil && u.BaseBranch == nil && u.Dump == nil &&
-		u.GitContainer == nil && u.PostCreate == nil && u.ReadyTimeout == nil &&
+		u.GitContainer == nil && u.Worktreeinclude == nil && u.PostCreate == nil && u.ReadyTimeout == nil &&
 		u.ReadyInterval == nil && u.Profiles == nil && u.ProfileDescriptions == nil &&
 		u.Copy == nil && u.RunEnv == nil && !u.touchesBackup()
 }
@@ -82,6 +83,7 @@ func (u ProjectUpdate) Apply(p Project) (Project, []FieldChange) {
 	str("base_branch", &p.BaseBranch, u.BaseBranch)
 	boolean("dump", &p.Dump, u.Dump)
 	boolean("git_container", &p.GitContainer, u.GitContainer)
+	boolean("worktreeinclude", &p.Worktreeinclude, u.Worktreeinclude)
 	str("post_create", &p.PostCreate, u.PostCreate)
 	str("ready_timeout", &p.ReadyTimeout, u.ReadyTimeout)
 	str("ready_interval", &p.ReadyInterval, u.ReadyInterval)

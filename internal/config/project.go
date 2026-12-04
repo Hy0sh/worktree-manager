@@ -5,6 +5,9 @@ import (
 	"strings"
 )
 
+// WorktreeincludeFile is Claude Code's convention, read from the main checkout.
+const WorktreeincludeFile = ".worktreeinclude"
+
 type Project struct {
 	Dir        string `json:"dir"`
 	BaseBranch string `json:"base_branch,omitempty"`
@@ -13,6 +16,9 @@ type Project struct {
 	// projects whose compose bind-mounts the git directory into a container
 	// (macOS/VirtioFS cannot mount the pointer file a linked worktree uses).
 	GitContainer bool `json:"git_container,omitempty"`
+	// Worktreeinclude copies the git-ignored files of the project's .worktreeinclude
+	// into each worktree. Off by default: it copies local secrets.
+	Worktreeinclude bool `json:"worktreeinclude,omitempty"`
 	// PortOffset shifts every rebased port: the formula knows only the default
 	// port, the index and the stride, so without it two projects whose database
 	// listens on 5432 clash. Zero for the first, which keeps its ports.

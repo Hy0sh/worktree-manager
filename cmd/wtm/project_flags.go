@@ -18,29 +18,30 @@ import (
 // create and edit share them: the same project has the same fields whether it
 // is being registered or amended.
 type projectFlags struct {
-	dir           string
-	base          string
-	dump          bool
-	gitContainer  bool
-	dbService     string
-	dbUser        string
-	dbEngine      string
-	dbPath        string
-	appService    string
-	deps          string
-	migrate       string
-	startDeps     bool
-	migrations    string
-	postCreate    string
-	readyTimeout  string
-	readyInterval string
-	env           []string
-	runEnv        []string
-	profiles      []string
-	profileDescs  []string
-	copy          []string
-	extraDBs      []string
-	noInput       bool
+	dir             string
+	base            string
+	dump            bool
+	gitContainer    bool
+	worktreeinclude bool
+	dbService       string
+	dbUser          string
+	dbEngine        string
+	dbPath          string
+	appService      string
+	deps            string
+	migrate         string
+	startDeps       bool
+	migrations      string
+	postCreate      string
+	readyTimeout    string
+	readyInterval   string
+	env             []string
+	runEnv          []string
+	profiles        []string
+	profileDescs    []string
+	copy            []string
+	extraDBs        []string
+	noInput         bool
 }
 
 func (f *projectFlags) bind(cmd *cobra.Command) {
@@ -48,6 +49,7 @@ func (f *projectFlags) bind(cmd *cobra.Command) {
 	cmd.Flags().StringVar(&f.base, "base", "", "project's base branch")
 	cmd.Flags().BoolVar(&f.dump, "dump", false, "enables the database backup for this project")
 	cmd.Flags().BoolVar(&f.gitContainer, "git-container", false, "creates the .git-container symlinks (projects that bind-mount the git-dir)")
+	cmd.Flags().BoolVar(&f.worktreeinclude, "worktreeinclude", false, "copies into each worktree the git-ignored files the .worktreeinclude at the project root lists (--worktreeinclude=false turns it off)")
 	cmd.Flags().StringVar(&f.dbService, "db-service", "", "compose service for the database (default: "+config.DefaultDBService+")")
 	cmd.Flags().StringVar(&f.dbUser, "db-user", "", "database user (default: "+config.DefaultDBUser+")")
 	cmd.Flags().StringVar(&f.dbEngine, "db-engine", "", "database engine: "+strings.Join(dbengine.Names(), ", ")+" (default: detected from the compose image, else "+config.DefaultDBEngine+")")
@@ -91,6 +93,9 @@ func (f *projectFlags) update(cmd *cobra.Command) (config.ProjectUpdate, error) 
 	}
 	if changed("git-container") {
 		u.GitContainer = &f.gitContainer
+	}
+	if changed("worktreeinclude") {
+		u.Worktreeinclude = &f.worktreeinclude
 	}
 	if changed("start-dependencies") {
 		u.StartDependencies = &f.startDeps

@@ -2,11 +2,13 @@ package worktree
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/Hy0sh/worktree-manager/internal/config"
 	"github.com/Hy0sh/worktree-manager/internal/execx"
 	"github.com/Hy0sh/worktree-manager/internal/stack"
 )
@@ -174,14 +176,89 @@ func refExists(ctx context.Context, o Options, ref string) bool {
 	return err == nil
 }
 
-// tracked reports whether git follows a file, in which case wtm must not
-// rewrite it.
-func tracked(ctx context.Context, o Options, dir, name string) bool {
-	_, err := o.Runner.Run(ctx, execx.Cmd{
+// includedIgnored lists the untracked files .worktreeinclude matches that git
+// also ignores. The listing uses .worktreeinclude alone (no --exclude-standard),
+// then check-ignore keeps what the repo's ignore rules ignore; candidates go in via stdin.
+func includedIgnored(ctx context.Context, o Options) ([]string, error) {
+	root := o.Project.Dir
+	listed, err := o.Runner.Run(ctx, execx.Cmd{
 		Name: "git",
-		Args: []string{"-C", dir, "ls-files", "--error-unmatch", name},
+		Args: []string{"-C", root, "ls-files", "-z", "--others", "--ignored", "--exclude-from=" + config.WorktreeincludeFile},
 	})
-	return err == nil
+	if err != nil {
+		return nil, fmt.Errorf("listing the files %s matches: %w", config.WorktreeincludeFile, err)
+	}
+	if listed.Stdout == "" {
+		return nil, nil
+	}
+	confirmed, err := o.Runner.Run(ctx, execx.Cmd{
+		Name:  "git",
+		Args:  []string{"-C", root, "check-ignore", "-z", "--stdin"},
+		Stdin: strings.NewReader(listed.Stdout),
+	})
+	if err != nil {
+		// check-ignore exits 1 when none of the paths is ignored.
+		var cmdErr *execx.Error
+		if errors.As(err, &cmdErr) && cmdErr.ExitCode == 1 {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("checking which of them git ignores: %w", err)
+	}
+	var paths []string
+	for _, p := range strings.Split(confirmed.Stdout, "\x00") {
+		if p != "" {
+			paths = append(paths, p)
+		}
+	}
+	return paths, nil
+}
+
+// listTracked returns the paths git follows in dir, slash-separated. One
+// listing answers for every file: a spawn per file is minutes on node_modules/.
+// Names are matched as plain strings, so [ab].txt is no glob and -x no option.
+func listTracked(ctx context.Context, o Options, dir string) (map[string]bool, error) {
+	res, err := o.Runner.Run(ctx, execx.Cmd{
+		Name: "git",
+		Args: []string{"-C", dir, "ls-files", "-z"},
+	})
+	if err != nil {
+		return nil, err
+	}
+	files := map[string]bool{}
+	for _, p := range strings.Split(res.Stdout, "\x00") {
+		if p != "" {
+			files[p] = true
+		}
+	}
+	return files, nil
+}
+
+// trackedFiles lists what git follows in a checkout the first time it is asked,
+// and says a failure once however many files it then refuses.
+type trackedFiles struct {
+	ctx    context.Context
+	o      Options
+	dir    string
+	loaded bool
+	files  map[string]bool
+	err    error
+	warned bool
+}
+
+func (t *trackedFiles) has(rel string) (bool, error) {
+	if !t.loaded {
+		t.files, t.err = listTracked(t.ctx, t.o, t.dir)
+		t.loaded = true
+	}
+	return t.files[filepath.ToSlash(rel)], t.err
+}
+
+func (t *trackedFiles) warnOnce() {
+	if t.warned {
+		return
+	}
+	t.warned = true
+	t.o.logf("warning: git could not list what the branch tracks, so no file that might be tracked is copied: %v", t.err)
 }
 
 func lockReason(wt stack.Worktree) string {

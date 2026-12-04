@@ -54,7 +54,10 @@ func allocatePorts(ctx context.Context, o Options, wt stack.Worktree, dest strin
 	// Literal ports cannot be reached through the environment, so a generated
 	// compose file rebases them. A versioned .env carries no environment at all,
 	// and that file then has to restate every port or it isolates nothing.
-	envTracked := tracked(ctx, o, dest, ".env")
+	// A git that cannot answer reads as "untracked": the .env is then written to,
+	// as for any project that ignores it.
+	trackedInDest, _ := listTracked(ctx, o, dest)
+	envTracked := trackedInDest[".env"]
 	override := stack.PortsOverride(allocations, envTracked)
 	if override == "" {
 		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {

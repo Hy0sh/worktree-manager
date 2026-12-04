@@ -46,6 +46,7 @@ type stepperAnswers struct {
 	userless                            bool     // an engine other than postgres asks no user
 	env                                 []string // pairs, the blank terminator is added
 	postCreate, gitContainer            string
+	worktreeinclude                     *string // nil: the question is not asked
 }
 
 func (a stepperAnswers) reader() *strings.Reader {
@@ -65,7 +66,11 @@ func (a stepperAnswers) reader() *strings.Reader {
 		lines = append(lines, a.env...)
 		lines = append(lines, "")
 	}
-	lines = append(lines, a.postCreate, a.gitContainer)
+	lines = append(lines, a.postCreate)
+	if a.worktreeinclude != nil {
+		lines = append(lines, *a.worktreeinclude)
+	}
+	lines = append(lines, a.gitContainer)
 	return strings.NewReader(strings.Join(lines, "\n") + "\n")
 }
 
@@ -328,6 +333,44 @@ func TestStepperSkipsTheGitContainerQuestionWithoutAGitMount(t *testing.T) {
 	}
 	if u.GitContainer != nil || strings.Contains(out.String(), ".git-container") {
 		t.Fatalf("the question should not be asked:\n%s", out.String())
+	}
+}
+
+func ptr(s string) *string { return &s }
+
+// The .worktreeinclude question only means something where the file exists, or
+// where the setting is on and might be turned off.
+func TestStepperAsksAboutWorktreeincludeOnlyWhereItApplies(t *testing.T) {
+	dir := repoWithCompose(t)
+	run := func(current config.Project, answer *string) (config.ProjectUpdate, string) {
+		var out bytes.Buffer
+		in := stepperAnswers{dir: dir, base: "main", dump: "n", worktreeinclude: answer}.reader()
+		u, err := runProjectStepper(nil, newPrompter(in, &out), current, config.FallbackBaseBranch)
+		if err != nil {
+			t.Fatalf("stepper: %v", err)
+		}
+		return u, out.String()
+	}
+
+	if u, out := run(config.Project{}, nil); u.Worktreeinclude != nil || strings.Contains(out, ".worktreeinclude") {
+		t.Fatalf("no file, setting off: the question should not be asked:\n%s", out)
+	}
+
+	if u, _ := run(config.Project{Worktreeinclude: true}, ptr("n")); u.Worktreeinclude == nil || *u.Worktreeinclude {
+		t.Fatalf("setting on, answered n: it should be turned off, got %v", u.Worktreeinclude)
+	}
+
+	if err := os.WriteFile(filepath.Join(dir, ".worktreeinclude"), []byte(".env.local\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if u, _ := run(config.Project{}, ptr("")); u.Worktreeinclude == nil || *u.Worktreeinclude {
+		t.Fatalf("file present, plain enter: the default is the current value (off), got %v", u.Worktreeinclude)
+	}
+	if u, _ := run(config.Project{}, ptr("y")); u.Worktreeinclude == nil || !*u.Worktreeinclude {
+		t.Fatalf("file present, answered y: it should be turned on, got %v", u.Worktreeinclude)
+	}
+	if u, _ := run(config.Project{Worktreeinclude: true}, ptr("")); u.Worktreeinclude == nil || !*u.Worktreeinclude {
+		t.Fatalf("setting on, plain enter: it must stay on, got %v", u.Worktreeinclude)
 	}
 }
 

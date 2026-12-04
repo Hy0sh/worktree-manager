@@ -27,6 +27,8 @@ type Cmd struct {
 	// Interactive hands the process the terminal itself, so that a shell or
 	// any prompt-driven command behaves normally. Nothing is captured.
 	Interactive bool
+	// Stdin feeds the process, for a list too long to pass as arguments.
+	Stdin io.Reader
 }
 
 // String renders the command the way a shell would take it back, since wtm
@@ -126,6 +128,7 @@ func (r OSRunner) Run(ctx context.Context, c Cmd) (Result, error) {
 	// Ctrl-C would, it removes it.
 	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
 	cmd.Dir = c.Dir
+	cmd.Stdin = c.Stdin
 	if len(c.Env) > 0 {
 		cmd.Env = append(os.Environ(), c.Env...)
 	}

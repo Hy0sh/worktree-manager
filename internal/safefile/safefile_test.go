@@ -4,6 +4,7 @@
 package safefile
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,6 +19,29 @@ func TestWriteCreatesFileAndParents(t *testing.T) {
 	data, err := os.ReadFile(path)
 	if err != nil || string(data) != "A=1\n" {
 		t.Fatalf("read back %q, %v", data, err)
+	}
+}
+
+// failsMidway yields some bytes, then an error, like a source that goes bad
+// while being read.
+type failsMidway struct{ sent bool }
+
+func (r *failsMidway) Read(p []byte) (int, error) {
+	if r.sent {
+		return 0, errors.New("input/output error")
+	}
+	r.sent = true
+	return copy(p, "partial"), nil
+}
+
+func TestCopyLeavesNoFileWhenTheSourceFailsMidway(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, ".env.local")
+	if err := Copy(root, path, &failsMidway{}, 0o600); err == nil {
+		t.Fatal("Copy must report the read error")
+	}
+	if _, err := os.Lstat(path); !os.IsNotExist(err) {
+		t.Fatalf("a truncated file was left behind: %v", err)
 	}
 }
 

@@ -1,6 +1,7 @@
 package worktree
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -58,7 +59,7 @@ func TestCreateCopiesTheFilesTheProjectLists(t *testing.T) {
 // A tracked match is the branch's version of the file, never a stale copy.
 func TestCreateKeepsTheBranchCopyOfATrackedMatch(t *testing.T) {
 	f := newFixture(t)
-	f.envTracked = true // the fake then says git tracks every file it is asked about
+	f.versioned = []string{"package.json"}
 	f.tracked = map[string]string{"package.json": "from-the-branch"}
 	mustWrite(t, filepath.Join(f.root, "package.json"), "from-the-main-repo")
 	o := f.opts("feat/x")
@@ -69,6 +70,478 @@ func TestCreateKeepsTheBranchCopyOfATrackedMatch(t *testing.T) {
 	}
 	if got := mustRead(t, filepath.Join(f.root, ".worktrees", "feat", "x", "package.json")); got != "from-the-branch" {
 		t.Fatalf("package.json = %q, the branch's own must stay", got)
+	}
+}
+
+// withInclude is a project that switched .worktreeinclude on and has the file,
+// with the destination of a worktree to provision.
+func withInclude(t *testing.T, f *fixture) (o Options, dest string, out *bytes.Buffer) {
+	t.Helper()
+	mustWrite(t, filepath.Join(f.root, ".worktreeinclude"), ".env.local\n")
+	out = &bytes.Buffer{}
+	o = f.opts("feat/x")
+	o.Project.Worktreeinclude = true
+	o.Out = out
+	dest = filepath.Join(f.root, ".worktrees", "feat", "x")
+	if err := os.MkdirAll(dest, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return o, dest, out
+}
+
+func gitWasAskedAbout(f *fixture, want string) bool { return lastCall(f, want) != "" }
+
+func TestWorktreeincludeCopiesTheIgnoredFilesGitReports(t *testing.T) {
+	f := newFixture(t)
+	o, dest, _ := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, ".env.local"), "LOCAL=1")
+	mustWrite(t, filepath.Join(f.root, "cache", "a.bin"), "A")
+	f.included = ".env.local\x00cache/a.bin\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	for rel, want := range map[string]string{".env.local": "LOCAL=1", "cache/a.bin": "A"} {
+		if got := mustRead(t, filepath.Join(dest, rel)); got != want {
+			t.Errorf("%s = %q, want %q", rel, got, want)
+		}
+	}
+	// The main checkout's file, never the worktree's own copy of it.
+	if call := lastCall(f, "--exclude-from"); !strings.Contains(call, "-C "+f.root+" ") || !strings.Contains(call, "--exclude-from=.worktreeinclude") {
+		t.Errorf("git was asked %q, want the listing run in the main checkout", call)
+	}
+	if f.ignoreStdin != f.included {
+		t.Errorf("check-ignore read %q, want the candidates", f.ignoreStdin)
+	}
+}
+
+func TestWorktreeincludeAddsToCopy(t *testing.T) {
+	f := newFixture(t)
+	o, dest, _ := withInclude(t, f)
+	o.Project.Copy = []string{"from-copy.local"}
+	mustWrite(t, filepath.Join(f.root, "from-copy.local"), "1")
+	mustWrite(t, filepath.Join(f.root, "from-include.local"), "2")
+	f.included = "from-include.local\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	for _, rel := range []string{"from-copy.local", "from-include.local"} {
+		if _, err := os.Stat(filepath.Join(dest, rel)); err != nil {
+			t.Errorf("%s should have been copied: %v", rel, err)
+		}
+	}
+}
+
+func TestWorktreeincludeOffDoesNothingButSaysSoOnCreate(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	o.Project.Worktreeinclude = false
+	mustWrite(t, filepath.Join(f.root, ".env.local"), "1")
+	f.included = ".env.local\x00"
+	f.ignored = f.included
+
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, ".env.local")); err == nil {
+		t.Fatal("the setting is off: nothing may be copied")
+	}
+	if gitWasAskedAbout(f, "--exclude-from") || gitWasAskedAbout(f, "check-ignore") {
+		t.Fatalf("the setting is off: git must not be asked, calls: %v", f.fake.Lines())
+	}
+	want := "wtm project edit myapp --worktreeinclude"
+	if !strings.Contains(out.String(), want) {
+		t.Fatalf("create should say how to enable it, got %q", out.String())
+	}
+
+	out.Reset()
+	if err := provision(context.Background(), o, dest, keepWorktreeCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("start and adopt stay quiet, got %q", out.String())
+	}
+
+	// No file, nothing to mention.
+	if err := os.Remove(filepath.Join(f.root, ".worktreeinclude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("no file, no note, got %q", out.String())
+	}
+}
+
+func TestWorktreeincludeOnWithoutTheFileStaysSilent(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	if err := os.Remove(filepath.Join(f.root, ".worktreeinclude")); err != nil {
+		t.Fatal(err)
+	}
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if out.Len() != 0 || gitWasAskedAbout(f, "--exclude-from") {
+		t.Fatalf("no file: no output and no git call, got %q %v", out.String(), f.fake.Lines())
+	}
+}
+
+func TestWorktreeincludeKeepsOnlyWhatGitAlsoIgnores(t *testing.T) {
+	f := newFixture(t)
+	o, dest, _ := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, ".env.local"), "1")
+	mustWrite(t, filepath.Join(f.root, "notignored.txt"), "2")
+	f.included = ".env.local\x00notignored.txt\x00"
+	f.ignored = ".env.local\x00"
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "notignored.txt")); err == nil {
+		t.Fatal("a file git does not ignore must stay out")
+	}
+	if _, err := os.Stat(filepath.Join(dest, ".env.local")); err != nil {
+		t.Fatalf(".env.local should have been copied: %v", err)
+	}
+}
+
+func TestWorktreeincludeLeavesAPathTheBranchTracks(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	f.versioned = []string{"app.conf"}
+	mustWrite(t, filepath.Join(f.root, "app.conf"), "main")
+	f.included = "app.conf\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dest, "app.conf")); err == nil || !strings.Contains(out.String(), "app.conf is tracked") {
+		t.Fatalf("the branch's own path stays, with a warning; got %q", out.String())
+	}
+}
+
+// git is asked once per provision, however many files the lists name.
+func TestProvisionListsTheTrackedFilesOnce(t *testing.T) {
+	f := newFixture(t)
+	o, dest, _ := withInclude(t, f)
+	o.Project.Copy = []string{"a.local", "b.local"}
+	for _, name := range []string{"a.local", "b.local", "c.local", "d.local"} {
+		mustWrite(t, filepath.Join(f.root, name), name)
+	}
+	f.included = "c.local\x00d.local\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	listings := 0
+	for _, l := range f.fake.Lines() {
+		if strings.Contains(l, "ls-files -z") && !strings.Contains(l, "--exclude-from") {
+			listings++
+		}
+	}
+	if listings != 1 {
+		t.Fatalf("git listed the tracked files %d times, want 1", listings)
+	}
+}
+
+// With git unable to say what the branch tracks, nothing that might be
+// tracked is copied, and the failure is named once, not per file.
+func TestCopyAndWorktreeincludeSkipEveryFileWhenGitCannotListTheTracked(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	o.Project.Copy = []string{"a.local", "b.local"}
+	for _, name := range []string{"a.local", "b.local", "c.local"} {
+		mustWrite(t, filepath.Join(f.root, name), name)
+	}
+	f.included = "c.local\x00"
+	f.ignored = f.included
+	f.lsFilesErr = true
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("a failing git must not fail the create: %v", err)
+	}
+	for _, name := range []string{"a.local", "b.local", "c.local"} {
+		if _, err := os.Stat(filepath.Join(dest, name)); err == nil {
+			t.Errorf("%s was copied although git could not say whether it is tracked", name)
+		}
+	}
+	if n := strings.Count(out.String(), "git could not list what the branch tracks"); n != 1 {
+		t.Fatalf("the failure should be named once, got %d times in %q", n, out.String())
+	}
+}
+
+func TestStartDoesNotRepeatThatTheBranchTracksAnIncludedFile(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	f.versioned = []string{"app.conf"}
+	mustWrite(t, filepath.Join(f.root, "app.conf"), "main")
+	f.included = "app.conf\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, keepWorktreeCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if strings.Contains(out.String(), "tracked") {
+		t.Fatalf("start should stay silent about it, got %q", out.String())
+	}
+}
+
+// `copy` keeps naming a link to a directory: only .worktreeinclude, whose
+// patterns match thousands of files, goes quiet about them.
+func TestCopyPatternNamingALinkToADirectoryStillWarns(t *testing.T) {
+	f := newFixture(t)
+	var out bytes.Buffer
+	o := f.opts("feat/x")
+	o.Out = &out
+	o.Project.Copy = []string{"config"}
+	dest := filepath.Join(f.root, ".worktrees", "feat", "x")
+	mustWrite(t, filepath.Join(f.root, "real", "a.conf"), "A")
+	if err := os.Symlink("real", filepath.Join(f.root, "config")); err != nil {
+		t.Fatal(err)
+	}
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if !strings.Contains(out.String(), "config") {
+		t.Fatalf("a link to a directory in copy is named in a warning, got %q", out.String())
+	}
+}
+
+func TestCopyFileStreamsTheContentAndKeepsTheMode(t *testing.T) {
+	root, dest := t.TempDir(), t.TempDir()
+	src := filepath.Join(root, "key.pem")
+	body := strings.Repeat("0123456789abcdef", 1<<16)
+	if err := os.WriteFile(src, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(dest, "sub", "key.pem")
+	if err := copyFile(src, dest, dst, overwriteCopies); err != nil {
+		t.Fatalf("copyFile: %v", err)
+	}
+	info, err := os.Stat(dst)
+	if err != nil || info.Mode().Perm() != 0o600 || mustRead(t, dst) != body {
+		t.Fatalf("copy = %v %v, want the same content with mode 0600", info, err)
+	}
+}
+
+func TestCopyPatternNamingADirectoryWarnsAndSkipsIt(t *testing.T) {
+	f := newFixture(t)
+	var out bytes.Buffer
+	o := f.opts("feat/x")
+	o.Out = &out
+	o.Project.Copy = []string{"cache"}
+	dest := filepath.Join(f.root, ".worktrees", "feat", "x")
+	mustWrite(t, filepath.Join(f.root, "cache", "a.bin"), "A")
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if !strings.Contains(out.String(), "cache is a directory") {
+		t.Fatalf("a directory match is skipped with a warning, got %q", out.String())
+	}
+}
+
+func TestWorktreeincludeStaysSilentOnALinkToADirectory(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, "node_modules", "pkg", "cli.js"), "x")
+	if err := os.Symlink("pkg", filepath.Join(f.root, "node_modules", ".bin")); err != nil {
+		t.Fatal(err)
+	}
+	f.included = "node_modules/.bin\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("a link to a directory is skipped without noise, got %q", out.String())
+	}
+	if _, err := os.Lstat(filepath.Join(dest, "node_modules", ".bin")); err == nil {
+		t.Fatal("a link to a directory must not be copied")
+	}
+}
+
+func TestWorktreeincludeOneUnreadableFileDoesNotStopTheRest(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root reads a mode-000 file")
+	}
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, "data", "a.txt"), "A")
+	mustWrite(t, filepath.Join(f.root, "data", "b.txt"), "B")
+	if err := os.Chmod(filepath.Join(f.root, "data", "a.txt"), 0); err != nil {
+		t.Fatal(err)
+	}
+	f.included = "data/a.txt\x00data/b.txt\x00"
+	f.ignored = f.included
+	// A start repeats the pass, so it has to survive the same file.
+	for _, mode := range []provisionMode{overwriteCopies, keepWorktreeCopies} {
+		out.Reset()
+		if err := provision(context.Background(), o, dest, mode); err != nil {
+			t.Fatalf("an unreadable file must not fail provision: %v", err)
+		}
+		if !strings.Contains(out.String(), "warning: data/a.txt not copied") {
+			t.Fatalf("the unreadable file is named in a warning, got %q", out.String())
+		}
+		if got := mustRead(t, filepath.Join(dest, "data", "b.txt")); got != "B" {
+			t.Fatalf("b.txt = %q, the others are still copied", got)
+		}
+	}
+}
+
+func TestWorktreeincludeMatchingNothingIgnoredStaysSilent(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, "notignored.txt"), "1")
+	f.included = "notignored.txt\x00"
+	f.noneIgnored = true // check-ignore exits 1 when it ignores none of them
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("nothing ignored is not a failure, got %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(dest, "notignored.txt")); err == nil {
+		t.Fatal("a file git does not ignore must stay out")
+	}
+	call := lastCall(f, "--exclude-from")
+	if !strings.Contains(call, "--others --ignored") || strings.Contains(call, "--exclude-standard") {
+		t.Fatalf("the listing must rely on .worktreeinclude alone, got %q", call)
+	}
+}
+
+func TestWorktreeincludeReadsTheMainCheckoutsFile(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	if err := os.Remove(filepath.Join(f.root, ".worktreeinclude")); err != nil {
+		t.Fatal(err)
+	}
+	mustWrite(t, filepath.Join(dest, ".worktreeinclude"), ".env.local\n")
+	mustWrite(t, filepath.Join(f.root, ".env.local"), "1")
+	f.included = ".env.local\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if out.Len() != 0 || gitWasAskedAbout(f, "--exclude-from") {
+		t.Fatalf("the branch's own .worktreeinclude is never read, got %q %v", out.String(), f.fake.Lines())
+	}
+	if _, err := os.Stat(filepath.Join(dest, ".env.local")); err == nil {
+		t.Fatal("nothing may be copied without the main checkout's file")
+	}
+}
+
+func TestWorktreeincludeOnCreateOverwritesWhatTheWorktreeHolds(t *testing.T) {
+	f := newFixture(t)
+	o, dest, _ := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, ".env.local"), "main")
+	mustWrite(t, filepath.Join(dest, ".env.local"), "stale")
+	f.included = ".env.local\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if got := mustRead(t, filepath.Join(dest, ".env.local")); got != "main" {
+		t.Fatalf(".env.local = %q, create takes the main checkout as the reference", got)
+	}
+}
+
+func TestWorktreeincludeRefusesWhatLeavesTheProject(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	outside := t.TempDir()
+	mustWrite(t, filepath.Join(outside, "k.txt"), "secret")
+	if err := os.Symlink(outside, filepath.Join(f.root, "linked")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(outside, "k.txt"), filepath.Join(f.root, "leak.txt")); err != nil {
+		t.Fatal(err)
+	}
+	f.included = "../../outside.txt\x00linked/k.txt\x00leak.txt\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	for _, rel := range []string{"linked/k.txt", "leak.txt", "../../outside.txt"} {
+		if _, err := os.Lstat(filepath.Join(dest, rel)); err == nil {
+			t.Errorf("%s must not be copied", rel)
+		}
+	}
+	for _, want := range []string{"must be a relative path", "behind a symlink", "links outside the project"} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("output lacks %q:\n%s", want, out.String())
+		}
+	}
+}
+
+func TestWorktreeincludeOnStartKeepsAnEditAndRestoresAGap(t *testing.T) {
+	f := newFixture(t)
+	o, dest, _ := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, "a.local"), "main")
+	mustWrite(t, filepath.Join(f.root, "b.local"), "main")
+	mustWrite(t, filepath.Join(dest, "a.local"), "edited")
+	f.included = "a.local\x00b.local\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, keepWorktreeCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	if got := mustRead(t, filepath.Join(dest, "a.local")); got != "edited" {
+		t.Errorf("a.local = %q, the worktree's edit must stay", got)
+	}
+	if got := mustRead(t, filepath.Join(dest, "b.local")); got != "main" {
+		t.Errorf("b.local = %q, a missing file comes back", got)
+	}
+	if call := lastCall(f, "-- a.local"); call != "" {
+		t.Errorf("a file the worktree holds needs no git call, got %q", call)
+	}
+}
+
+func TestWorktreeincludeGitFailureDoesNotStopTheRest(t *testing.T) {
+	f := newFixture(t)
+	o, dest, out := withInclude(t, f)
+	o.Project.Copy = []string{".env.local"}
+	mustWrite(t, filepath.Join(f.root, ".env.local"), "1")
+	f.includeErr = true
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("git failing must not fail the create: %v", err)
+	}
+	if !strings.Contains(out.String(), "not applied") {
+		t.Fatalf("the failure is a warning, got %q", out.String())
+	}
+	if _, err := os.Stat(filepath.Join(dest, ".env.local")); err != nil {
+		t.Fatalf("copy still applies: %v", err)
+	}
+}
+
+func TestWorktreeincludeUnstattableFileIsOneWarning(t *testing.T) {
+	f := newFixture(t)
+	o, _, out := withInclude(t, f)
+	// A regular file as the project directory makes the Stat fail with
+	// ENOTDIR, which is not "does not exist".
+	notADir := filepath.Join(t.TempDir(), "file")
+	mustWrite(t, notADir, "x")
+	o.Project.Dir = notADir
+	if err := copyIncluded(context.Background(), o, t.TempDir(), overwriteCopies, nil); err != nil {
+		t.Fatalf("an unreadable file must not fail the create: %v", err)
+	}
+	if got := strings.Count(out.String(), "not applied"); got != 1 {
+		t.Fatalf("want one warning, got %d in %q", got, out.String())
+	}
+}
+
+func TestWorktreeincludeReadsNamesWithSpacesAndNewlinesWhole(t *testing.T) {
+	f := newFixture(t)
+	o, dest, _ := withInclude(t, f)
+	mustWrite(t, filepath.Join(f.root, "my file.txt"), "1")
+	mustWrite(t, filepath.Join(f.root, "a\nb.txt"), "2")
+	f.included = "my file.txt\x00a\nb.txt\x00"
+	f.ignored = f.included
+	if err := provision(context.Background(), o, dest, overwriteCopies); err != nil {
+		t.Fatalf("provision: %v", err)
+	}
+	for _, rel := range []string{"my file.txt", "a\nb.txt"} {
+		if _, err := os.Stat(filepath.Join(dest, rel)); err != nil {
+			t.Errorf("%q should have been copied: %v", rel, err)
+		}
 	}
 }
 

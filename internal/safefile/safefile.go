@@ -4,7 +4,9 @@
 package safefile
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -15,6 +17,11 @@ import (
 // symlink is resolved. MkdirAll can still create directories through a hostile
 // link first: empty directories outside the root are harmless, content is not.
 func Write(root, path string, data []byte, perm fs.FileMode) error {
+	return Copy(root, path, bytes.NewReader(data), perm)
+}
+
+// Copy is Write for content too big to hold in memory.
+func Copy(root, path string, content io.Reader, perm fs.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
@@ -39,7 +46,18 @@ func Write(root, path string, data []byte, perm fs.FileMode) error {
 			return fmt.Errorf("replacing the symlink at %s: %w", dst, err)
 		}
 	}
-	return os.WriteFile(dst, data, perm)
+	out, err := os.OpenFile(dst, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	if _, err := io.Copy(out, content); err != nil {
+		out.Close()
+		// A kept stub would pass for the real file on the next start.
+		os.Remove(dst)
+		return err
+	}
+	// Close is where a full disk or a network filesystem reports a lost write.
+	return out.Close()
 }
 
 // Within says whether p is root or lies under it. A bare prefix test would let
