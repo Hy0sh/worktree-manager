@@ -472,9 +472,9 @@ The project answers what it can, and each answer becomes the default offered:
 | service running the migrations | the one service built from the repository (`build:`), with the others listed |
 | migration command and pathspec | the framework, from `manage.py`, `bin/console`, `artisan`, `bin/rails`, `prisma/schema.prisma` or `alembic.ini` at the root |
 | services besides the database | only asked when the service depends on others, named in the question |
-| `.git-container` | only asked when a volume mounts `.git` |
 | variables | the database variables the service's compose `environment:` sets, the name replaced by `{{database}}` |
 | `.worktreeinclude` | only asked when that file exists at the project root, or when the setting is already on (to turn it off) |
+| `.git-container` | only asked when a volume mounts `.git` |
 
 The walk ends on a summary of what the answers change, saved only
 once confirmed; `create` then prints the next commands to run.
