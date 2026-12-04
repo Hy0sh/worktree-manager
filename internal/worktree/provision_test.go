@@ -512,6 +512,22 @@ func TestWorktreeincludeGitFailureDoesNotStopTheRest(t *testing.T) {
 	}
 }
 
+func TestWorktreeincludeUnstattableFileIsOneWarning(t *testing.T) {
+	f := newFixture(t)
+	o, _, out := withInclude(t, f)
+	// A regular file as the project directory makes the Stat fail with
+	// ENOTDIR, which is not "does not exist".
+	notADir := filepath.Join(t.TempDir(), "file")
+	mustWrite(t, notADir, "x")
+	o.Project.Dir = notADir
+	if err := copyIncluded(context.Background(), o, t.TempDir(), overwriteCopies, nil); err != nil {
+		t.Fatalf("an unreadable file must not fail the create: %v", err)
+	}
+	if got := strings.Count(out.String(), "not applied"); got != 1 {
+		t.Fatalf("want one warning, got %d in %q", got, out.String())
+	}
+}
+
 func TestWorktreeincludeReadsNamesWithSpacesAndNewlinesWhole(t *testing.T) {
 	f := newFixture(t)
 	o, dest, _ := withInclude(t, f)

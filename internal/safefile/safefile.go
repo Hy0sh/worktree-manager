@@ -52,6 +52,8 @@ func Copy(root, path string, content io.Reader, perm fs.FileMode) error {
 	}
 	if _, err := io.Copy(out, content); err != nil {
 		out.Close()
+		// A kept stub would pass for the real file on the next start.
+		os.Remove(dst)
 		return err
 	}
 	// Close is where a full disk or a network filesystem reports a lost write.
